@@ -1,0 +1,17 @@
+.git
+.venv
+storage
+__pycache__
+*.pyc
+.pytest_cache
+.DS_Store
+config.toml
+config.with-api.toml
+*.zip
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.mp3
+*.wav

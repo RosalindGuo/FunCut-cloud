@@ -1,0 +1,111 @@
+"""任务存储:storage/jobs/{id}/job.json,每个任务一个目录。
+
+目录结构:
+  storage/jobs/{id}/
+    job.json      任务状态(阶段进度、产物索引)
+    input/        用户上传的视频与 BGM
+    work/         中间产物(wav、片段、脚本 JSON、SRT)
+    output/       final.mp4
+"""
+import json
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from .config import settings
+
+_lock = threading.Lock()
+
+STAGE_ORDER = ["probe", "audio_prep", "separate", "highlights", "beats",
+               "subtitles", "plot_analysis", "narration_script", "tts",
+               "script", "render"]
+
+STAGE_LABELS = {
+    "probe": "素材探测",
+    "audio_prep": "音频提取",
+    "separate": "人声分离",
+    "highlights": "高光识别",
+    "beats": "节拍检测",
+    "subtitles": "字幕识别",
+    "plot_analysis": "剧情理解",
+    "narration_script": "解说文案生成",
+    "tts": "配音生成",
+    "script": "剪辑脚本生成",
+    "render": "渲染合成",
+}
+
+
+def job_dir(job_id: str) -> Path:
+    return settings.jobs_root / job_id
+
+
+def _job_file(job_id: str) -> Path:
+    return job_dir(job_id) / "job.json"
+
+
+def create_job(options: dict) -> dict:
+    job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    jdir = job_dir(job_id)
+    for sub in ("input", "work", "output"):
+        (jdir / sub).mkdir(parents=True, exist_ok=True)
+    job = {
+        "id": job_id,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "status": "queued",  # queued / running / done / failed
+        "error": "",
+        "options": options,
+        "stages": {
+            name: {"label": STAGE_LABELS[name], "status": "pending", "message": "", "progress": 0}
+            for name in STAGE_ORDER
+        },
+        "inputs": {"videos": [], "bgm": ""},
+        "media": [],       # probe 结果
+        "artifacts": {},   # 相对 job 目录的产物路径
+    }
+    save(job)
+    return job
+
+
+def save(job: dict) -> None:
+    with _lock:
+        _job_file(job["id"]).write_text(
+            json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+
+def load(job_id: str) -> dict | None:
+    f = _job_file(job_id)
+    if not f.exists():
+        return None
+    with _lock:
+        return json.loads(f.read_text(encoding="utf-8"))
+
+
+def list_jobs() -> list[dict]:
+    jobs = []
+    if not settings.jobs_root.exists():
+        return jobs
+    for d in sorted(settings.jobs_root.iterdir(), reverse=True):
+        f = d / "job.json"
+        if f.exists():
+            try:
+                job = json.loads(f.read_text(encoding="utf-8"))
+                jobs.append({
+                    "id": job["id"], "created_at": job["created_at"],
+                    "status": job["status"], "error": job.get("error", ""),
+                })
+            except (json.JSONDecodeError, KeyError):
+                continue
+    return jobs
+
+
+def set_stage(job: dict, stage: str, status: str, message: str = "", progress: int | None = None) -> None:
+    entry = job["stages"][stage]
+    entry["status"] = status
+    entry["message"] = message
+    if progress is not None:
+        entry["progress"] = progress
+    if status == "done":
+        entry["progress"] = 100
+    save(job)

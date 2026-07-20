@@ -1,0 +1,255 @@
+"""clipflow —— 本地 AI 卡点混剪工作台 (FastAPI 入口)。
+
+运行: uv run uvicorn app.main:app --port 8000
+"""
+import asyncio
+import json
+import logging
+import shutil
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import jobstore, orchestrator
+from .config import ROOT, settings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+app = FastAPI(title="clipflow")
+
+ALLOWED_VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".ts"}
+ALLOWED_AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+ALLOWED_IMAGE = {".png", ".jpg", ".jpeg", ".webp"}
+TERMINAL = {"done", "failed"}
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    orchestrator.start_worker()
+
+
+def _safe_name(name: str, fallback: str) -> str:
+    stem = Path(name or fallback).name.replace("'", "_").replace('"', "_")
+    return stem or fallback
+
+
+@app.post("/api/jobs")
+async def create_job(
+    videos: list[UploadFile] = File(...),
+    bgm: UploadFile | None = File(None),
+    outro: UploadFile | None = File(None),
+    dedupe_overlay: UploadFile | None = File(None),
+    mode: str = Form("beat"),
+    target_duration: float = Form(30.0),
+    orientation: str = Form("landscape"),
+    enable_asr: bool = Form(False),
+    keep_vocals: bool = Form(False),
+    mask_enabled: bool = Form(False),
+    mask_x: float = Form(10), mask_y: float = Form(78),
+    mask_w: float = Form(80), mask_h: float = Form(14),
+    bgm_volume: float = Form(0.8),
+    voice_volume: float = Form(1.0),
+    subtitle_language: str = Form("en"),
+    audio_language: str = Form("zh"),
+    target_narration_language: str = Form("en-US"),
+    narration_style: str = Form("suspense"),
+    narrator_voice: str = Form("english_female"),
+    generate_narration_subtitles: bool = Form(True),
+    narration_subtitle_position: str = Form("bottom"),
+    dedupe_enabled: bool = Form(False),
+    dedupe_frame_sample: str = Form("off"),
+    dedupe_mirror: bool = Form(False),
+    dedupe_zoom: float = Form(0.0),
+    dedupe_brightness: float = Form(0.0),
+    dedupe_contrast: float = Form(1.0),
+    dedupe_saturation: float = Form(1.0),
+    dedupe_effect: str = Form("none"),
+    overlay_enabled: bool = Form(False),
+    overlay_x: float = Form(65), overlay_y: float = Form(8),
+    overlay_w: float = Form(25), overlay_h: float = Form(25),
+    overlay_opacity: float = Form(0.65),
+    text_overlay_enabled: bool = Form(False),
+    text_overlay_content: str = Form(""),
+    text_overlay_x: float = Form(50.0),
+    text_overlay_y: float = Form(87.0),
+    text_overlay_size: int = Form(42),
+    text_overlay_opacity: float = Form(0.75),
+):
+    if not videos:
+        raise HTTPException(400, "至少上传一个视频")
+    mode = mode if mode in ("beat", "plot", "narration") else "beat"
+    if mode in ("plot", "narration"):
+        if not settings.dashscope_api_key:
+            raise HTTPException(400, "剧情混剪需要配置阿里云百炼 API Key(字幕识别)")
+        if not settings.llm.api_key:
+            raise HTTPException(400, "剧情混剪需要配置 LLM API Key(config.toml [llm] 段)")
+    if mode == "narration" and not settings.tts.api_key:
+        raise HTTPException(400, "短剧解说需要配置配音服务 API Key(config.toml [tts] api_key)")
+    clean_text_overlay_content = text_overlay_content.strip()[:120]
+    options = {
+        "mode": mode,
+        "target_duration": max(5.0, min(target_duration, 600.0)),
+        "orientation": orientation if orientation in ("landscape", "portrait") else "landscape",
+        "enable_asr": enable_asr or mode in ("plot", "narration"),
+        "keep_vocals": keep_vocals,
+        "mask_enabled": mask_enabled,
+        "mask_x": mask_x, "mask_y": mask_y, "mask_w": mask_w, "mask_h": mask_h,
+        "bgm_volume": max(0.0, min(bgm_volume, 2.0)),
+        "voice_volume": max(0.0, min(voice_volume, 2.0)),
+        "subtitle_language": subtitle_language,
+        "audio_language": audio_language,
+        "target_narration_language": (
+            target_narration_language
+            if target_narration_language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "th-TH")
+            else "en-US"
+        ),
+        "narration_style": narration_style,
+        "narrator_voice": narrator_voice,
+        "generate_narration_subtitles": generate_narration_subtitles,
+        "narration_subtitle_position": (
+            narration_subtitle_position
+            if narration_subtitle_position in ("bottom", "middle", "top")
+            else "bottom"
+        ),
+        "dedupe_enabled": dedupe_enabled,
+        "dedupe_frame_sample": (
+            dedupe_frame_sample if dedupe_frame_sample in ("off", "light", "medium", "strong") else "off"
+        ),
+        "dedupe_mirror": dedupe_mirror,
+        "dedupe_zoom": max(0.0, min(float(dedupe_zoom), 6.0)),
+        "dedupe_brightness": max(-0.25, min(float(dedupe_brightness), 0.25)),
+        "dedupe_contrast": max(0.75, min(float(dedupe_contrast), 1.35)),
+        "dedupe_saturation": max(0.6, min(float(dedupe_saturation), 1.6)),
+        "dedupe_effect": dedupe_effect if dedupe_effect in ("none", "grain", "vignette", "soft") else "none",
+        "overlay_enabled": overlay_enabled,
+        "overlay_x": max(0.0, min(float(overlay_x), 100.0)),
+        "overlay_y": max(0.0, min(float(overlay_y), 100.0)),
+        "overlay_w": max(2.0, min(float(overlay_w), 100.0)),
+        "overlay_h": max(2.0, min(float(overlay_h), 100.0)),
+        "overlay_opacity": max(0.0, min(float(overlay_opacity), 1.0)),
+        "text_overlay_enabled": bool(text_overlay_enabled or clean_text_overlay_content),
+        "text_overlay_content": clean_text_overlay_content,
+        "text_overlay_x": max(0.0, min(float(text_overlay_x), 100.0)),
+        "text_overlay_y": max(0.0, min(float(text_overlay_y), 100.0)),
+        "text_overlay_size": max(18, min(int(text_overlay_size), 96)),
+        "text_overlay_opacity": max(0.0, min(float(text_overlay_opacity), 1.0)),
+    }
+    job = jobstore.create_job(options)
+    jdir = jobstore.job_dir(job["id"])
+
+    for i, up in enumerate(videos):
+        ext = Path(up.filename or "").suffix.lower()
+        if ext not in ALLOWED_VIDEO:
+            raise HTTPException(400, f"不支持的视频格式: {up.filename}")
+        dst = jdir / "input" / f"v{i}_{_safe_name(up.filename, f'video{i}.mp4')}"
+        with dst.open("wb") as f:
+            shutil.copyfileobj(up.file, f)
+        job["inputs"]["videos"].append(f"input/{dst.name}")
+
+    if bgm and bgm.filename:
+        ext = Path(bgm.filename).suffix.lower()
+        if ext not in ALLOWED_AUDIO:
+            raise HTTPException(400, f"不支持的音频格式: {bgm.filename}")
+        dst = jdir / "input" / f"bgm_{_safe_name(bgm.filename, 'bgm.mp3')}"
+        with dst.open("wb") as f:
+            shutil.copyfileobj(bgm.file, f)
+        job["inputs"]["bgm"] = f"input/{dst.name}"
+
+    if outro and outro.filename:
+        ext = Path(outro.filename).suffix.lower()
+        if ext not in ALLOWED_VIDEO:
+            raise HTTPException(400, f"不支持的片尾视频格式: {outro.filename}")
+        dst = jdir / "input" / f"outro_{_safe_name(outro.filename, 'outro.mp4')}"
+        with dst.open("wb") as f:
+            shutil.copyfileobj(outro.file, f)
+        job["inputs"]["outro"] = f"input/{dst.name}"
+
+    if dedupe_overlay and dedupe_overlay.filename:
+        ext = Path(dedupe_overlay.filename).suffix.lower()
+        if ext not in ALLOWED_VIDEO | ALLOWED_IMAGE:
+            raise HTTPException(400, f"不支持的去重素材格式: {dedupe_overlay.filename}")
+        dst = jdir / "input" / f"dedupe_{_safe_name(dedupe_overlay.filename, 'overlay.png')}"
+        with dst.open("wb") as f:
+            shutil.copyfileobj(dedupe_overlay.file, f)
+        job["inputs"]["dedupe_overlay"] = f"input/{dst.name}"
+
+    jobstore.save(job)
+    orchestrator.submit(job["id"])
+    return {"id": job["id"]}
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return jobstore.list_jobs()
+
+
+@app.get("/api/voices")
+def list_voices():
+    voices = []
+    for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "th-TH"):
+        prefix = language.split("-")[0]
+        voices.extend([
+            {"id": f"{prefix}_female", "name": "女声", "language": language, "provider": "internal"},
+            {"id": f"{prefix}_male", "name": "男声", "language": language, "provider": "internal"},
+        ])
+    return voices
+    # Legacy fallback below is intentionally unreachable and can be removed later.
+    return [
+        {"id": "english_female", "name": "女声", "language": "en-US", "provider": "internal"},
+        {"id": "english_male", "name": "男声", "language": "en-US", "provider": "internal"},
+    ]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    job = jobstore.load(job_id)
+    if job is None:
+        raise HTTPException(404, "任务不存在")
+    return job
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str):
+    if jobstore.load(job_id) is None:
+        raise HTTPException(404, "任务不存在")
+
+    async def stream():
+        while True:
+            job = jobstore.load(job_id)
+            if job is None:
+                break
+            yield f"data: {json.dumps(job, ensure_ascii=False)}\n\n"
+            if job["status"] in TERMINAL:
+                break
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download(job_id: str):
+    job = jobstore.load(job_id)
+    if job is None or not job["artifacts"].get("final"):
+        raise HTTPException(404, "成品尚未生成")
+    path = jobstore.job_dir(job_id) / job["artifacts"]["final"]
+    return FileResponse(path, filename=f"clipflow_{job_id}.mp4", media_type="video/mp4")
+
+
+@app.get("/api/jobs/{job_id}/artifact")
+def artifact(job_id: str, name: str):
+    jdir = jobstore.job_dir(job_id).resolve()
+    target = (jdir / name).resolve()
+    if not str(target).startswith(str(jdir)) or not target.is_file():
+        raise HTTPException(404, "产物不存在")
+    return FileResponse(target, filename=target.name)
+
+
+app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")

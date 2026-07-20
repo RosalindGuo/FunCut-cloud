@@ -1,0 +1,30 @@
+﻿# Runtime and local artifacts
+.venv/
+storage/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local config and secrets
+config.toml
+config.with-api.toml
+.env
+.env.*
+!.env.example
+
+# Large generated media
+*.zip
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.mp3
+*.wav
+
+# Local-only notes
+README_同事使用说明.md
+
+# OS files
+.DS_Store
+Thumbs.db

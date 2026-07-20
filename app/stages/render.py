@@ -1,0 +1,416 @@
+"""阶段 7:渲染合成 —— 按剪辑脚本 JSON 产出成品。
+
+流程:逐段裁剪编码(统一分辨率/帧率,可选字幕遮罩)→ concat 拼接
+→ 混入 BGM(循环+淡出+音量)→ output/final.mp4
+
+全程 libx264 软件编码(本机硬件编码会崩溃,见项目 README)。
+"""
+import json
+import os
+import re
+from pathlib import Path
+
+from .. import ffmpeg_util, jobstore
+
+def _x264_args() -> list[str]:
+    if os.environ.get("CLIPFLOW_RENDER_PROFILE", "").strip().lower() in {"railway", "cloud", "low_resource"} or os.environ.get("RAILWAY_ENVIRONMENT"):
+        return [
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "26",
+            "-threads", "1",
+            "-x264-params", "threads=1",
+            "-pix_fmt", "yuv420p",
+        ]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+
+
+def _mask_filter(opts: dict, scale: str) -> str:
+    """构造字幕遮罩滤镜链。
+
+    遮罩百分比坐标作用在【源画面】坐标系(与前端框选预览一致),
+    用 iw/ih 表达式自适应任意源分辨率,遮完再统一 scale/pad。
+    """
+    fx = max(0.0, min(float(opts.get("mask_x", 10)) / 100, 1.0))
+    fy = max(0.0, min(float(opts.get("mask_y", 78)) / 100, 1.0))
+    fw = max(0.005, min(float(opts.get("mask_w", 80)) / 100, 1.0 - fx))
+    fh = max(0.005, min(float(opts.get("mask_h", 14)) / 100, 1.0 - fy))
+    # 模糊半径自适应遮罩区尺寸(ffmpeg 要求半径 < 区域边长的一半)
+    blur = ("boxblur=luma_radius='min(min(h,w)/5,20)':luma_power=2"
+            ":chroma_radius='min(min(cw,ch)/5,10)':chroma_power=2")
+    return (
+        f"[0:v]split[a][b];"
+        f"[b]crop=w=floor(iw*{fw}/2)*2:h=floor(ih*{fh}/2)*2"
+        f":x=floor(iw*{fx}):y=floor(ih*{fy}),{blur}[m];"
+        f"[a][m]overlay=x=floor(main_w*{fx}):y=floor(main_h*{fy})[masked];"
+        f"[masked]{scale}[out]"
+    )
+
+
+AAC = ["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _esc_filter_text(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace("%", "\\%")
+        .replace("\n", " ")
+    )
+
+
+def _ass_time(value: str) -> str:
+    h, m, rest = value.replace(",", ".").split(":")
+    sec, ms = rest.split(".")
+    centis = int(round(int(ms[:3].ljust(3, "0")) / 10))
+    return f"{int(h)}:{int(m):02d}:{int(sec):02d}.{centis:02d}"
+
+
+def _srt_time(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000)))
+    h, rem = divmod(ms_total, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1_000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ass_text(text: str) -> str:
+    escaped = text.replace("{", r"\{").replace("}", r"\}")
+    return escaped.replace("\n", r"\N")
+
+
+def _wrap_caption_text(text: str, max_lines: int = 3) -> str:
+    words = re.split(r"\s+", text.strip())
+    if len(words) <= max_lines or not words:
+        return text
+    lines = [""] * max_lines
+    total_chars = sum(len(w) for w in words) + max(0, len(words) - 1)
+    target = max(16, int(total_chars / max_lines) + 1)
+    line_index = 0
+    for word in words:
+        if line_index < max_lines - 1 and lines[line_index] and len(lines[line_index]) + 1 + len(word) > target:
+            line_index += 1
+        sep = " " if lines[line_index] else ""
+        lines[line_index] += sep + word
+    return "\n".join(line for line in lines if line)
+
+
+def _srt_to_ass(src: Path, dst: Path, position: str, target: dict) -> Path:
+    raw = src.read_text(encoding="utf-8-sig")
+    blocks = re.split(r"\n\s*\n", raw.strip())
+    align = {"top": 8, "middle": 2, "bottom": 2}.get(position, 2)
+    base_margin = {"top": 360, "middle": 520, "bottom": 220}.get(position, 220)
+    margin_v = max(80, int(round(base_margin * float(target["h"]) / 1920)))
+    font_size = max(28, int(round(44 * float(target["h"]) / 1920)))
+    margin_lr = max(70, int(round(110 * float(target["w"]) / 1080)))
+    style = (
+        f"Style: Default,Arial,{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
+        "0,0,0,0,100,100,0,0,1,3,0,"
+        f"{align},{margin_lr},{margin_lr},{margin_v},1"
+    )
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {target['w']}",
+        f"PlayResY: {target['h']}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,"
+        "Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,"
+        "Alignment,MarginL,MarginR,MarginV,Encoding",
+        style,
+        "",
+        "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+    ]
+    for block in blocks:
+        parts = [p.strip("\ufeff") for p in block.splitlines() if p.strip()]
+        if len(parts) < 3 or "-->" not in parts[1]:
+            continue
+        start, end = [p.strip() for p in parts[1].split("-->")]
+        text = _ass_text(_wrap_caption_text(" ".join(parts[2:])))
+        lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{text}")
+    dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return dst
+
+
+def _subtitles_filter(jdir: Path, rel_path: str, position: str, target: dict) -> str:
+    """Build an ffmpeg subtitles filter for narration captions."""
+    source = (jdir / rel_path).resolve()
+    full = _srt_to_ass(
+        source,
+        source.with_name(f"{source.stem}_{position}.ass"),
+        position,
+        target,
+    ).resolve()
+    # ffmpeg filter paths need forward slashes and an escaped Windows drive colon.
+    safe = str(full).replace("\\", "/").replace(":", "\\:")
+    return f"subtitles='{safe}'"
+
+
+def _dedupe_base_filters(opts: dict, target: dict) -> list[str]:
+    filters = []
+    fps = int(target.get("fps") or 30)
+    sample_fps = {"light": 24, "medium": 20, "strong": 16}.get(opts.get("dedupe_frame_sample"))
+    if sample_fps:
+        filters.append(f"fps={sample_fps},fps={fps}")
+    if opts.get("dedupe_mirror"):
+        filters.append("hflip")
+    zoom = float(opts.get("dedupe_zoom") or 0)
+    if zoom > 0:
+        factor = 1 + zoom / 100
+        filters.append(
+            f"scale=ceil(iw*{factor}/2)*2:ceil(ih*{factor}/2)*2,"
+            f"crop=trunc(iw/{factor}/2)*2:trunc(ih/{factor}/2)*2"
+        )
+    brightness = float(opts.get("dedupe_brightness") or 0)
+    contrast = float(opts.get("dedupe_contrast") or 1)
+    saturation = float(opts.get("dedupe_saturation") or 1)
+    if brightness or contrast != 1 or saturation != 1:
+        filters.append(f"eq=brightness={brightness:.3f}:contrast={contrast:.3f}:saturation={saturation:.3f}")
+    effect = opts.get("dedupe_effect")
+    if effect == "grain":
+        filters.append("noise=alls=7:allf=t+u")
+    elif effect == "vignette":
+        filters.append("vignette=PI/5")
+    elif effect == "soft":
+        filters.append("unsharp=3:3:-0.25:3:3:0")
+    return filters
+
+
+def _text_overlay_filter(jdir: Path, opts: dict, target: dict, duration: float) -> str | None:
+    if not opts.get("text_overlay_enabled"):
+        return None
+    text = str(opts.get("text_overlay_content") or "").strip()
+    if not text:
+        return None
+    x_pct = max(1.0, min(float(opts.get("text_overlay_x", 50.0)), 99.0))
+    y_pct = max(1.0, min(float(opts.get("text_overlay_y", 87.0)), 99.0))
+    x = int(target["w"] * x_pct / 100)
+    y = int(target["h"] * y_pct / 100)
+    size = int(opts.get("text_overlay_size") or 42)
+    opacity = max(0.0, min(float(opts.get("text_overlay_opacity") or 0.75), 1.0))
+    alpha = 255 - int(opacity * 255)
+    ass = jdir / "work" / "dedupe_text_overlay.ass"
+    style = (
+        f"Style: Default,Arial,{size},&H{alpha:02X}FFFFFF,&H000000FF,&H00000000,&H64000000,"
+        "0,0,0,0,100,100,0,0,1,3,0,"
+        "7,40,40,0,1"
+    )
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {target['w']}",
+        f"PlayResY: {target['h']}",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,"
+        "Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,"
+        "Alignment,MarginL,MarginR,MarginV,Encoding",
+        style,
+        "",
+        "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
+        f"Dialogue: 0,0:00:00.00,{_ass_time(_srt_time(duration))},Default,,0,0,0,,{{\\pos({x},{y})}}{_ass_text(text)}",
+    ]
+    ass.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    safe = str(ass.resolve()).replace("\\", "/").replace(":", "\\:")
+    return f"subtitles='{safe}'"
+
+
+def _needs_visual_postprocess(job: dict, script: dict) -> bool:
+    opts = job["options"]
+    return bool(
+        script.get("narration_subtitles")
+        or opts.get("dedupe_enabled")
+        or (opts.get("overlay_enabled") and job["inputs"].get("dedupe_overlay"))
+        or opts.get("text_overlay_enabled")
+    )
+
+
+def _postprocess_timeline(job: dict, jdir: Path, timeline: Path, script: dict) -> Path:
+    if not _needs_visual_postprocess(job, script):
+        return timeline
+    opts = job["options"]
+    target = script["target"]
+    out = jdir / "work" / "timeline_dedupe.mp4"
+    args = ["-i", str(timeline)]
+    overlay_rel = job["inputs"].get("dedupe_overlay")
+    use_overlay = bool(opts.get("overlay_enabled") and overlay_rel)
+    if use_overlay:
+        overlay_path = jdir / overlay_rel
+        if overlay_path.suffix.lower() in IMAGE_EXTS:
+            args += ["-loop", "1", "-t", f"{script['total_duration']:.3f}", "-i", str(overlay_path)]
+        else:
+            args += ["-stream_loop", "-1", "-i", str(overlay_path)]
+
+    base_filters = _dedupe_base_filters(opts, target) if opts.get("dedupe_enabled") else []
+    subtitle = script.get("narration_subtitles")
+    if subtitle:
+        base_filters.append(_subtitles_filter(jdir, subtitle, script.get("subtitle_position", "bottom"), target))
+    text_filter = _text_overlay_filter(jdir, opts, target, float(script["total_duration"]))
+    if text_filter:
+        base_filters.append(text_filter)
+
+    if use_overlay:
+        base = ",".join(base_filters) if base_filters else "null"
+        ow = max(2.0, min(float(opts.get("overlay_w", 25)), 100.0))
+        oh = max(2.0, min(float(opts.get("overlay_h", 25)), 100.0))
+        ox = max(0.0, min(float(opts.get("overlay_x", 65)), 100.0))
+        oy = max(0.0, min(float(opts.get("overlay_y", 8)), 100.0))
+        opacity = max(0.0, min(float(opts.get("overlay_opacity", 0.65)), 1.0))
+        graph = (
+            f"[0:v]{base}[base];"
+            f"[1:v]scale=trunc({target['w']}*{ow / 100}/2)*2:trunc({target['h']}*{oh / 100}/2)*2,"
+            f"format=rgba,colorchannelmixer=aa={opacity:.3f}[ov];"
+            f"[base][ov]overlay=x=main_w*{ox / 100}:y=main_h*{oy / 100}:shortest=1:eof_action=pass[outv]"
+        )
+        args += ["-filter_complex", graph, "-map", "[outv]", "-map", "0:a?"]
+    else:
+        vf = ",".join(base_filters) if base_filters else "null"
+        args += ["-vf", vf, "-map", "0:v", "-map", "0:a?"]
+    args += [*_x264_args(), *AAC, "-t", f"{script['total_duration']:.3f}", str(out)]
+    ffmpeg_util.run(args, desc="去重视觉处理")
+    return out
+
+
+def run(job: dict, jdir: Path) -> None:
+    script = json.loads((jdir / job["artifacts"]["script"]).read_text(encoding="utf-8"))
+    opts = job["options"]
+    work = jdir / "work"
+    target = script["target"]
+    w, h, fps = target["w"], target["h"], target["fps"]
+
+    scale = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+             f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps},setsar=1")
+
+    # 片段音频三态:vocals(分离人声)/ original(原声)/ none(无声)
+    # plot 模式默认保留原声对白;beat 模式默认无声;勾选人声分离则优先分离轨
+    vocals_map = job["artifacts"].get("vocals") or {}
+    src_vocals = {m["path"]: vocals_map.get(str(i))
+                  for i, m in enumerate(job["media"]) if vocals_map.get(str(i))}
+    src_has_audio = {m["path"]: m["has_audio"] for m in job["media"]}
+    if opts.get("keep_vocals") and src_vocals:
+        audio_mode = "vocals"
+    elif script.get("mode") == "plot":
+        audio_mode = "original"
+    else:
+        audio_mode = "none"
+    with_audio = audio_mode != "none"
+
+    # 1) 逐段裁剪编码
+    seg_files = []
+    total = len(script["segments"])
+    for i, seg in enumerate(script["segments"]):
+        out = work / f"seg_{i:03d}.mp4"
+        is_outro = bool(seg.get("outro"))
+        ss, dur = str(seg["start"]), str(seg["duration"])
+        args = ["-ss", ss, "-t", dur, "-i", str(jdir / seg["src"])]
+
+        # 该片段的音频来源:片尾始终用自带原声;无可用音轨时补静音,
+        # 保证 with_audio 时每个片段都有结构一致的音轨(concat 硬性要求)
+        seg_audio = "original" if is_outro else audio_mode
+        if is_outro:
+            has_aud = bool((job["artifacts"].get("outro_info") or {}).get("has_audio"))
+        else:
+            has_aud = src_has_audio.get(seg["src"], False)
+        audio_input = None
+        if with_audio:
+            if seg_audio == "vocals" and src_vocals.get(seg["src"]):
+                args += ["-ss", ss, "-t", dur, "-i", str(jdir / src_vocals[seg["src"]])]
+                audio_input = 1
+            elif seg_audio == "original" and has_aud:
+                audio_input = 0
+            else:
+                args += ["-f", "lavfi", "-t", dur, "-i", "anullsrc=r=44100:cl=stereo"]
+                audio_input = 1
+
+        if opts.get("mask_enabled") and not is_outro:
+            args += ["-filter_complex", _mask_filter(opts, scale), "-map", "[out]"]
+        else:
+            args += ["-vf", scale]
+            if with_audio:
+                # 显式 -map 会关闭自动流选择,必须把视频流也映射上
+                args += ["-map", "0:v"]
+        if with_audio:
+            args += ["-map", f"{audio_input}:a", *AAC]
+        else:
+            args += ["-an"]
+        args += [*_x264_args(), str(out)]
+        ffmpeg_util.run(args, desc=f"裁剪片段 {i + 1}/{total}")
+        seg_files.append(out)
+        job["stages"]["render"]["message"] = f"裁剪片段 {i + 1}/{total}"
+        job["stages"]["render"]["progress"] = int((i + 1) / (total + 2) * 100)
+        jobstore.save(job)
+
+    # 2) 拼接
+    concat_list = work / "concat.txt"
+    concat_list.write_text(
+        "\n".join(f"file '{f.name}'" for f in seg_files), encoding="utf-8"
+    )
+    timeline = work / "timeline.mp4"
+    ffmpeg_util.run(["-f", "concat", "-safe", "0", "-i", str(concat_list),
+                     "-c", "copy", str(timeline)], desc="拼接片段")
+    timeline = _postprocess_timeline(job, jdir, timeline, script)
+    job["stages"]["render"]["message"] = "拼接完成,混音导出中"
+    jobstore.save(job)
+
+    # 3) 混音导出:人声(时间轴自带) + BGM(循环+淡出)
+    final = jdir / "output" / "final.mp4"
+    duration = script["total_duration"]
+    bgm_vol = float(opts.get("bgm_volume", 0.8))
+    voice_vol = float(opts.get("voice_volume", 1.0))
+    fade_start = max(0.0, duration - 2.0)
+
+    narration_audio = script.get("narration_audio")
+    if narration_audio and script.get("bgm"):
+        mix = (f"[1:a]volume={voice_vol}[na];"
+               f"[2:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+               f"[na][ba]amix=inputs=2:duration=first:normalize=0[aout]")
+        ffmpeg_util.run(
+            ["-i", str(timeline), "-i", str(jdir / narration_audio),
+             "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
+             "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
+             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="解说+BGM 混音导出",
+        )
+    elif narration_audio:
+        ffmpeg_util.run(
+            ["-i", str(timeline), "-i", str(jdir / narration_audio),
+             "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+             "-af", f"volume={voice_vol}", *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="解说导出",
+        )
+    elif script.get("bgm") and with_audio:
+        mix = (f"[0:a]volume={voice_vol}[va];"
+               f"[1:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+               f"[va][ba]amix=inputs=2:duration=first:normalize=0[aout]")
+        ffmpeg_util.run(
+            ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
+             "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
+             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="原声/人声+BGM 混音导出",
+        )
+    elif script.get("bgm"):
+        ffmpeg_util.run(
+            ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
+             "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+             "-af", f"volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2",
+             *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="混入 BGM 导出",
+        )
+    else:
+        ffmpeg_util.run(["-i", str(timeline), "-c", "copy", str(final)], desc="导出成品")
+
+    info = ffmpeg_util.probe(final)
+    if info["duration"] <= 0:
+        raise RuntimeError("成品文件校验失败")
+    job["artifacts"]["final"] = "output/final.mp4"
+    job["stages"]["render"]["message"] = (
+        f"成品 {info['width']}x{info['height']}, {info['duration']:.1f}s"
+    )

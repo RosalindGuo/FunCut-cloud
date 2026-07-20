@@ -1,0 +1,304 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Clipflow 短剧二创AI剪辑工作台</title>
+  <link rel="stylesheet" href="/static/style.css?v=19">
+</head>
+<body>
+  <header class="app-header">
+    <div>
+      <h1>🎬 Clipflow</h1>
+      <p>短剧二创AI剪辑工作台 · v1.3.0</p>
+    </div>
+    <span class="version-pill">内测版</span>
+  </header>
+
+  <main class="workspace">
+    <section class="card create-card" id="create-card">
+      <div class="section-title">
+        <div>
+          <h2>新建剪辑任务</h2>
+          <p>选择创作模式，上传素材后即可生成成片。</p>
+        </div>
+      </div>
+
+      <form id="job-form">
+        <section class="form-section">
+          <div class="section-label">创作模式</div>
+          <div id="mode-switch">
+            <label class="mode-option">
+              <input type="radio" name="mode" value="plot" checked>
+              <span>
+                <strong>🎬 高光剧情混剪</strong>
+                <small>AI 理解剧情，钩子开头 + 连贯剧情</small>
+              </span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="narration">
+              <span>
+                <strong>🎙️ 短剧解说</strong>
+                <small>解说文案 + 配音生成 + 自动剪辑</small>
+              </span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="beat">
+              <span>
+                <strong>🥁 卡点混剪</strong>
+                <small>画面切换对齐 BGM 节拍</small>
+              </span>
+            </label>
+          </div>
+          <p class="hint" id="plot-hint">剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。</p>
+        </section>
+
+        <section class="form-section">
+          <div class="section-label">基础配置</div>
+          <div class="file-grid">
+            <label>视频素材（可多选）
+              <input type="file" name="videos" accept="video/*" multiple required>
+            </label>
+            <label><span id="bgm-label">背景配乐（可选，不卡点）</span>
+              <input type="file" name="bgm" accept="audio/*">
+            </label>
+            <label id="outro-row">片尾贴片（可选，追加到成品结尾）
+              <input type="file" name="outro" accept="video/*">
+            </label>
+          </div>
+          <div class="row compact-row">
+            <label>目标时长（秒）
+              <input type="number" name="target_duration" value="30" min="5" max="600">
+            </label>
+            <label>画幅
+              <select name="orientation">
+                <option value="portrait">竖屏 1080×1920</option>
+                <option value="landscape">横屏 1920×1080</option>
+              </select>
+            </label>
+            <label>BGM 音量
+              <input type="number" name="bgm_volume" value="0.8" min="0" max="2" step="0.1">
+            </label>
+            <label>人声音量
+              <input type="number" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
+            </label>
+          </div>
+        </section>
+
+        <section class="form-section mode-panel" id="narration-options" style="display:none">
+          <div class="section-label">短剧解说设置</div>
+          <div class="row">
+            <label>字幕语言
+              <select name="subtitle_language">
+                <option value="en">英文</option>
+                <option value="other">其他外语（自动理解剧情）</option>
+              </select>
+            </label>
+            <label>原片音频语言
+              <select name="audio_language">
+                <option value="zh">中文</option>
+                <option value="en">英文</option>
+                <option value="other">其他</option>
+              </select>
+            </label>
+            <label>目标解说语言
+              <select name="target_narration_language">
+                <option value="en-US">英语</option>
+                <option value="es-ES">西班牙语</option>
+                <option value="ja-JP">日语</option>
+                <option value="ko-KR">韩语</option>
+                <option value="fr-FR">法语</option>
+                <option value="th-TH">泰语</option>
+              </select>
+            </label>
+            <label>解说风格
+              <select name="narration_style">
+                <option value="suspense">悬疑解说</option>
+                <option value="revenge">爽文解说</option>
+                <option value="romance">情感解说</option>
+                <option value="fast">快节奏解说</option>
+              </select>
+            </label>
+            <label>声音包选择
+              <select name="narrator_voice">
+                <option value="en_female">女声</option>
+                <option value="en_male">男声</option>
+              </select>
+            </label>
+            <label>解说字幕
+              <select name="generate_narration_subtitles">
+                <option value="true">生成并嵌入</option>
+                <option value="false">不生成</option>
+              </select>
+            </label>
+            <label>字幕位置
+              <select name="narration_subtitle_position">
+                <option value="bottom">底部</option>
+                <option value="middle">中下</option>
+                <option value="top">中上</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
+        <details class="form-section collapsible" open>
+          <summary>
+            <span>高级设置</span>
+            <small>人声、字幕识别与字幕遮盖</small>
+          </summary>
+          <div class="advanced-body">
+            <div class="option-line">
+              <label class="check"><input type="checkbox" name="keep_vocals"> 保留人声对白（云端分离，较慢）</label>
+              <label class="check" id="asr-row"><input type="checkbox" name="enable_asr"> 字幕识别（fun-asr）</label>
+              <label class="check"><input type="checkbox" name="mask_enabled" id="mask-toggle"> 遮盖原字幕</label>
+            </div>
+
+            <div id="mask-params" style="display:none">
+              <div id="mask-preview-wrap">
+                <p class="hint">在画面上拖动/缩放蓝框，罩住原字幕区域。预览取第一个视频，多视频共用同一遮罩。</p>
+                <div id="mask-stage">
+                  <video id="mask-video" muted playsinline preload="auto"></video>
+                  <div id="mask-box">
+                    <div id="mask-handle"></div>
+                  </div>
+                </div>
+                <label>预览时间点
+                  <input type="range" id="mask-time" min="0" max="100" value="50">
+                </label>
+                <p class="hint dim" id="mask-nofile">先选择视频素材，即可显示画面预览</p>
+              </div>
+              <div class="row compact-row">
+                <label>X% <input type="number" name="mask_x" value="10" min="0" max="100" step="0.1"></label>
+                <label>Y% <input type="number" name="mask_y" value="78" min="0" max="100" step="0.1"></label>
+                <label>宽% <input type="number" name="mask_w" value="80" min="0.5" max="100" step="0.1"></label>
+                <label>高% <input type="number" name="mask_h" value="14" min="0.5" max="100" step="0.1"></label>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details class="form-section collapsible dedupe-section" open>
+          <summary>
+            <span>去重处理</span>
+            <small>抽帧、调色、叠加素材与文本</small>
+          </summary>
+          <div class="advanced-body">
+            <label class="check strong-check"><input type="checkbox" name="dedupe_enabled" id="dedupe-toggle"> 开启去重处理</label>
+            <div id="dedupe-params" style="display:none">
+              <div class="dedupe-grid">
+                <div class="sub-panel">
+                  <h3>画面扰动</h3>
+                  <div class="row">
+                    <label>抽帧强度
+                      <select name="dedupe_frame_sample">
+                        <option value="off">关闭</option>
+                        <option value="light">轻度</option>
+                        <option value="medium">中度</option>
+                        <option value="strong">强度</option>
+                      </select>
+                    </label>
+                    <label>轻微缩放%
+                      <input type="number" name="dedupe_zoom" value="2" min="0" max="6" step="0.5">
+                    </label>
+                    <label>特效
+                      <select name="dedupe_effect">
+                        <option value="none">无</option>
+                        <option value="grain">颗粒</option>
+                        <option value="vignette">暗角</option>
+                        <option value="soft">柔化</option>
+                      </select>
+                    </label>
+                    <label class="check"><input type="checkbox" name="dedupe_mirror"> 镜像</label>
+                  </div>
+                  <div class="row">
+                    <label>亮度
+                      <input type="number" name="dedupe_brightness" value="0" min="-0.25" max="0.25" step="0.01">
+                    </label>
+                    <label>对比度
+                      <input type="number" name="dedupe_contrast" value="1.03" min="0.75" max="1.35" step="0.01">
+                    </label>
+                    <label>饱和度
+                      <input type="number" name="dedupe_saturation" value="1.05" min="0.6" max="1.6" step="0.01">
+                    </label>
+                  </div>
+                </div>
+
+                <div class="sub-panel">
+                  <h3>素材叠加</h3>
+                  <label class="check"><input type="checkbox" name="overlay_enabled" id="overlay-toggle"> 叠加去重素材</label>
+                  <label>去重覆盖素材（图片/视频）
+                    <input type="file" name="dedupe_overlay" accept="image/*,video/*">
+                  </label>
+                  <div class="row compact-row">
+                    <label>X% <input type="number" name="overlay_x" value="65" min="0" max="100" step="0.1"></label>
+                    <label>Y% <input type="number" name="overlay_y" value="8" min="0" max="100" step="0.1"></label>
+                    <label>宽% <input type="number" name="overlay_w" value="25" min="2" max="100" step="0.1"></label>
+                    <label>高% <input type="number" name="overlay_h" value="25" min="2" max="100" step="0.1"></label>
+                    <label>不透明度<input type="range" name="overlay_opacity" value="0.65" min="0" max="1" step="0.05"></label>
+                  </div>
+                </div>
+
+                <div class="sub-panel">
+                  <h3>文本叠加</h3>
+                  <label class="check"><input type="checkbox" name="text_overlay_enabled"> 加入文本 <span class="inline-hint">可拖拽修改文本位置</span></label>
+                  <div class="row">
+                    <label>文本内容 <input type="text" name="text_overlay_content" maxlength="120" placeholder="输入去重文案/账号标识"></label>
+                    <input type="hidden" name="text_overlay_x" value="50">
+                    <input type="hidden" name="text_overlay_y" value="87">
+                    <label>字号 <input type="number" name="text_overlay_size" value="42" min="18" max="96"></label>
+                    <label>不透明度<input type="range" name="text_overlay_opacity" value="0.75" min="0" max="1" step="0.05"></label>
+                  </div>
+                </div>
+
+                <div class="sub-panel preview-panel">
+                  <h3>去重预览</h3>
+                  <p class="hint">拖动素材框或文本即可调整位置；时间点滑块用于检查不同画面。</p>
+                  <div id="dedupe-stage">
+                    <video id="dedupe-video" muted playsinline preload="auto"></video>
+                    <div id="dedupe-overlay-box">
+                      <div id="dedupe-overlay-preview"></div>
+                      <div id="dedupe-handle"></div>
+                    </div>
+                    <div id="dedupe-text-preview"></div>
+                  </div>
+                  <label>预览时间点
+                    <input type="range" id="dedupe-time" min="0" max="100" value="50">
+                  </label>
+                  <p class="hint dim" id="dedupe-nofile">先选择视频素材，即可显示去重预览</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <button type="submit" id="submit-btn">开始生成</button>
+      </form>
+    </section>
+
+    <aside class="side-stack">
+      <section class="card" id="progress-card" style="display:none">
+        <div class="section-title">
+          <div>
+            <h2>任务进度</h2>
+            <p id="job-id" class="mono"></p>
+          </div>
+        </div>
+        <ul id="stage-list"></ul>
+        <div id="result-area"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-title">
+          <div>
+            <h2>历史任务</h2>
+            <p>点击任务可查看进度和结果。</p>
+          </div>
+        </div>
+        <ul id="job-list"><li class="dim">加载中...</li></ul>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js?v=19"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+[app]
+ffmpeg_path = ""
+dashscope_api_key = ""
+replicate_api_token = ""
+storage_dir = "storage"
+port = 8000
+
+[llm]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key = ""
+model = "qwen-plus"
+max_tokens = 8192
+timeout = 180
+
+[tts]
+provider = "elevenlabs"
+api_key = ""
+model = "eleven_multilingual_v2"
+default_voice = "english_female"

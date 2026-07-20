@@ -1,0 +1,476 @@
+const $ = (sel) => document.querySelector(sel);
+let evtSource = null;
+
+const VOICE_OPTIONS = {
+  "en-US": [["en_female", "女声"], ["en_male", "男声"]],
+  "es-ES": [["es_female", "女声"], ["es_male", "男声"]],
+  "ja-JP": [["ja_female", "女声"], ["ja_male", "男声"]],
+  "ko-KR": [["ko_female", "女声"], ["ko_male", "男声"]],
+  "fr-FR": [["fr_female", "女声"], ["fr_male", "男声"]],
+  "th-TH": [["th_female", "女声"], ["th_male", "男声"]],
+};
+
+function currentMode() {
+  return document.querySelector('input[name="mode"]:checked').value;
+}
+
+function updateVoiceOptions() {
+  const form = $("#job-form");
+  if (!form?.target_narration_language || !form?.narrator_voice) return;
+  const language = form.target_narration_language.value || "en-US";
+  const options = VOICE_OPTIONS[language] || VOICE_OPTIONS["en-US"];
+  form.narrator_voice.innerHTML = options
+    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+    .join("");
+}
+
+function applyMode() {
+  const mode = currentMode();
+  const plot = mode === "plot";
+  const narration = mode === "narration";
+  $("#bgm-label").textContent = plot ? "背景配乐（可选，不卡点）" : "背景音乐（卡点依据，可选）";
+  $("#outro-row").style.display = plot ? "" : "none";
+  $("#asr-row").style.display = (plot || narration) ? "none" : "";
+  $("#narration-options").style.display = narration ? "grid" : "none";
+  if (narration) {
+    $("#plot-hint").textContent = "短剧解说：优先读取画面字幕生成解说文案，再生成配音并按解说节奏剪辑。";
+    $("#bgm-label").textContent = "背景配乐（可选，作为解说铺底）";
+  } else if (plot) {
+    $("#plot-hint").textContent = "剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。";
+  } else {
+    $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
+  }
+}
+
+for (const radio of document.querySelectorAll('input[name="mode"]')) {
+  radio.addEventListener("change", applyMode);
+}
+$("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
+
+const maskState = { x: 10, y: 78, w: 80, h: 14 };
+const stage = $("#mask-stage");
+const maskVideo = $("#mask-video");
+const maskBox = $("#mask-box");
+let videoURL = null;
+
+function syncBoxToState() {
+  if (!maskBox) return;
+  maskBox.style.left = maskState.x + "%";
+  maskBox.style.top = maskState.y + "%";
+  maskBox.style.width = maskState.w + "%";
+  maskBox.style.height = maskState.h + "%";
+  const form = $("#job-form");
+  form.mask_x.value = maskState.x.toFixed(1);
+  form.mask_y.value = maskState.y.toFixed(1);
+  form.mask_w.value = maskState.w.toFixed(1);
+  form.mask_h.value = maskState.h.toFixed(1);
+}
+
+function syncStateFromInputs() {
+  const form = $("#job-form");
+  maskState.x = Math.min(Math.max(+form.mask_x.value || 0, 0), 99);
+  maskState.y = Math.min(Math.max(+form.mask_y.value || 0, 0), 99);
+  maskState.w = Math.min(Math.max(+form.mask_w.value || 1, 0.5), 100 - maskState.x);
+  maskState.h = Math.min(Math.max(+form.mask_h.value || 1, 0.5), 100 - maskState.y);
+  syncBoxToState();
+}
+
+for (const name of ["mask_x", "mask_y", "mask_w", "mask_h"]) {
+  document.querySelector(`[name=${name}]`).addEventListener("input", syncStateFromInputs);
+}
+
+function loadMaskPreview() {
+  const file = $("#job-form").videos.files[0];
+  const hasFile = !!file;
+  stage.style.display = hasFile ? "block" : "none";
+  $("#mask-nofile").style.display = hasFile ? "none" : "block";
+  if (!hasFile) return;
+  if (videoURL) URL.revokeObjectURL(videoURL);
+  videoURL = URL.createObjectURL(file);
+  maskVideo.src = videoURL;
+  maskVideo.addEventListener("loadedmetadata", () => {
+    maskVideo.currentTime = maskVideo.duration * ($("#mask-time").value / 100);
+  }, { once: true });
+  syncBoxToState();
+}
+
+$("#mask-time").addEventListener("input", (e) => {
+  if (maskVideo.duration) maskVideo.currentTime = maskVideo.duration * (e.target.value / 100);
+});
+
+document.querySelector("[name=videos]").addEventListener("change", () => {
+  if ($("#mask-toggle").checked) loadMaskPreview();
+  if ($("#dedupe-toggle").checked) loadDedupePreview();
+});
+
+let drag = null;
+function stageRect() { return stage.getBoundingClientRect(); }
+
+maskBox.addEventListener("pointerdown", (e) => {
+  const mode = e.target.id === "mask-handle" ? "resize" : "move";
+  drag = { mode, startX: e.clientX, startY: e.clientY, orig: { ...maskState } };
+  maskBox.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+maskBox.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const r = stageRect();
+  const dx = ((e.clientX - drag.startX) / r.width) * 100;
+  const dy = ((e.clientY - drag.startY) / r.height) * 100;
+  if (drag.mode === "move") {
+    maskState.x = Math.min(Math.max(drag.orig.x + dx, 0), 100 - maskState.w);
+    maskState.y = Math.min(Math.max(drag.orig.y + dy, 0), 100 - maskState.h);
+  } else {
+    maskState.w = Math.min(Math.max(drag.orig.w + dx, 2), 100 - maskState.x);
+    maskState.h = Math.min(Math.max(drag.orig.h + dy, 2), 100 - maskState.y);
+  }
+  syncBoxToState();
+});
+
+maskBox.addEventListener("pointerup", () => { drag = null; });
+
+$("#mask-toggle").addEventListener("change", (e) => {
+  $("#mask-params").style.display = e.target.checked ? "grid" : "none";
+  if (e.target.checked) loadMaskPreview();
+});
+
+const dedupeState = { x: 65, y: 8, w: 25, h: 25 };
+const dedupeStage = $("#dedupe-stage");
+const dedupeVideo = $("#dedupe-video");
+const dedupeBox = $("#dedupe-overlay-box");
+const dedupePreview = $("#dedupe-overlay-preview");
+const dedupeTextPreview = $("#dedupe-text-preview");
+let dedupeVideoURL = null;
+let dedupeOverlayURL = null;
+const dedupeTextState = { x: 50, y: 87 };
+
+function syncDedupeBoxToState() {
+  if (!dedupeBox) return;
+  dedupeBox.style.left = dedupeState.x + "%";
+  dedupeBox.style.top = dedupeState.y + "%";
+  dedupeBox.style.width = dedupeState.w + "%";
+  dedupeBox.style.height = dedupeState.h + "%";
+  const form = $("#job-form");
+  form.overlay_x.value = dedupeState.x.toFixed(1);
+  form.overlay_y.value = dedupeState.y.toFixed(1);
+  form.overlay_w.value = dedupeState.w.toFixed(1);
+  form.overlay_h.value = dedupeState.h.toFixed(1);
+  dedupeBox.style.opacity = form.overlay_opacity.value || "0.65";
+}
+
+function syncDedupeStateFromInputs() {
+  const form = $("#job-form");
+  dedupeState.x = Math.min(Math.max(+form.overlay_x.value || 0, 0), 99);
+  dedupeState.y = Math.min(Math.max(+form.overlay_y.value || 0, 0), 99);
+  dedupeState.w = Math.min(Math.max(+form.overlay_w.value || 2, 2), 100 - dedupeState.x);
+  dedupeState.h = Math.min(Math.max(+form.overlay_h.value || 2, 2), 100 - dedupeState.y);
+  syncDedupeBoxToState();
+}
+
+function syncDedupeTextPreview() {
+  const form = $("#job-form");
+  if (!dedupeTextPreview) return;
+  const text = form.text_overlay_content.value.trim();
+  const enabled = form.text_overlay_enabled.checked || !!text;
+  if (!enabled || !text) {
+    dedupeTextPreview.style.display = "none";
+    return;
+  }
+  const stageWidth = dedupeStage?.clientWidth || 360;
+  const scale = stageWidth / 1080;
+  const size = Math.max(10, Math.round((+form.text_overlay_size.value || 42) * scale));
+  const opacity = Math.min(Math.max(+form.text_overlay_opacity.value || 0.75, 0), 1);
+  dedupeTextState.x = Math.min(Math.max(+form.text_overlay_x.value || 50, 0), 100);
+  dedupeTextState.y = Math.min(Math.max(+form.text_overlay_y.value || 87, 0), 100);
+  dedupeTextPreview.textContent = text;
+  dedupeTextPreview.style.display = "block";
+  dedupeTextPreview.style.fontSize = size + "px";
+  dedupeTextPreview.style.opacity = opacity;
+  dedupeTextPreview.style.left = dedupeTextState.x + "%";
+  dedupeTextPreview.style.right = "auto";
+  dedupeTextPreview.style.top = dedupeTextState.y + "%";
+  dedupeTextPreview.style.bottom = "auto";
+  dedupeTextPreview.style.width = "84%";
+  dedupeTextPreview.style.transform = "none";
+  form.text_overlay_x.value = dedupeTextState.x.toFixed(1);
+  form.text_overlay_y.value = dedupeTextState.y.toFixed(1);
+}
+
+function loadDedupePreview() {
+  const form = $("#job-form");
+  const videoFile = form.videos.files[0];
+  const hasVideo = !!videoFile;
+  dedupeStage.style.display = hasVideo ? "block" : "none";
+  $("#dedupe-nofile").style.display = hasVideo ? "none" : "block";
+  if (hasVideo) {
+    if (dedupeVideoURL) URL.revokeObjectURL(dedupeVideoURL);
+    dedupeVideoURL = URL.createObjectURL(videoFile);
+    dedupeVideo.src = dedupeVideoURL;
+    dedupeVideo.addEventListener("loadedmetadata", () => {
+      dedupeVideo.currentTime = dedupeVideo.duration * ($("#dedupe-time").value / 100);
+    }, { once: true });
+  }
+  const overlayFile = form.dedupe_overlay.files[0];
+  dedupePreview.innerHTML = "";
+  if (dedupeOverlayURL) URL.revokeObjectURL(dedupeOverlayURL);
+  if (overlayFile) {
+    dedupeOverlayURL = URL.createObjectURL(overlayFile);
+    const media = overlayFile.type.startsWith("video/")
+      ? document.createElement("video")
+      : document.createElement("img");
+    media.src = dedupeOverlayURL;
+    if (media.tagName === "VIDEO") {
+      media.muted = true;
+      media.loop = true;
+      media.autoplay = true;
+      media.playsInline = true;
+    }
+    dedupePreview.appendChild(media);
+  }
+  syncDedupeBoxToState();
+  syncDedupeTextPreview();
+}
+
+$("#dedupe-toggle").addEventListener("change", (e) => {
+  $("#dedupe-params").style.display = e.target.checked ? "grid" : "none";
+  if (e.target.checked) loadDedupePreview();
+});
+$("#overlay-toggle").addEventListener("change", loadDedupePreview);
+document.querySelector("[name=dedupe_overlay]").addEventListener("change", loadDedupePreview);
+$("#dedupe-time").addEventListener("input", (e) => {
+  if (dedupeVideo.duration) dedupeVideo.currentTime = dedupeVideo.duration * (e.target.value / 100);
+});
+for (const name of ["overlay_x", "overlay_y", "overlay_w", "overlay_h", "overlay_opacity"]) {
+  document.querySelector(`[name=${name}]`).addEventListener("input", syncDedupeStateFromInputs);
+}
+for (const name of ["text_overlay_content", "text_overlay_size", "text_overlay_opacity"]) {
+  document.querySelector(`[name=${name}]`).addEventListener("input", syncDedupeTextPreview);
+}
+document.querySelector("[name=text_overlay_enabled]").addEventListener("change", syncDedupeTextPreview);
+
+let dedupeTextDrag = null;
+dedupeTextPreview.addEventListener("pointerdown", (e) => {
+  dedupeTextDrag = { startX: e.clientX, startY: e.clientY, orig: { ...dedupeTextState } };
+  dedupeTextPreview.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+dedupeTextPreview.addEventListener("pointermove", (e) => {
+  if (!dedupeTextDrag) return;
+  const r = dedupeStageRect();
+  const dx = ((e.clientX - dedupeTextDrag.startX) / r.width) * 100;
+  const dy = ((e.clientY - dedupeTextDrag.startY) / r.height) * 100;
+  dedupeTextState.x = Math.min(Math.max(dedupeTextDrag.orig.x + dx, 1), 99);
+  dedupeTextState.y = Math.min(Math.max(dedupeTextDrag.orig.y + dy, 1), 99);
+  const form = $("#job-form");
+  form.text_overlay_x.value = dedupeTextState.x.toFixed(1);
+  form.text_overlay_y.value = dedupeTextState.y.toFixed(1);
+  syncDedupeTextPreview();
+});
+dedupeTextPreview.addEventListener("pointerup", () => { dedupeTextDrag = null; });
+
+let dedupeDrag = null;
+function dedupeStageRect() { return dedupeStage.getBoundingClientRect(); }
+dedupeBox.addEventListener("pointerdown", (e) => {
+  const mode = e.target.id === "dedupe-handle" ? "resize" : "move";
+  dedupeDrag = { mode, startX: e.clientX, startY: e.clientY, orig: { ...dedupeState } };
+  dedupeBox.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+dedupeBox.addEventListener("pointermove", (e) => {
+  if (!dedupeDrag) return;
+  const r = dedupeStageRect();
+  const dx = ((e.clientX - dedupeDrag.startX) / r.width) * 100;
+  const dy = ((e.clientY - dedupeDrag.startY) / r.height) * 100;
+  if (dedupeDrag.mode === "move") {
+    dedupeState.x = Math.min(Math.max(dedupeDrag.orig.x + dx, 0), 100 - dedupeState.w);
+    dedupeState.y = Math.min(Math.max(dedupeDrag.orig.y + dy, 0), 100 - dedupeState.h);
+  } else {
+    dedupeState.w = Math.min(Math.max(dedupeDrag.orig.w + dx, 2), 100 - dedupeState.x);
+    dedupeState.h = Math.min(Math.max(dedupeDrag.orig.h + dy, 2), 100 - dedupeState.y);
+  }
+  syncDedupeBoxToState();
+});
+dedupeBox.addEventListener("pointerup", () => { dedupeDrag = null; });
+
+$("#job-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const btn = $("#submit-btn");
+  btn.disabled = true;
+  btn.textContent = "上传中...";
+
+  const fd = new FormData();
+  for (const f of form.videos.files) fd.append("videos", f);
+  if (form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
+  if (currentMode() === "plot" && form.outro.files[0]) fd.append("outro", form.outro.files[0]);
+  if (form.dedupe_overlay.files[0]) fd.append("dedupe_overlay", form.dedupe_overlay.files[0]);
+  fd.append("mode", currentMode());
+  fd.append("target_duration", form.target_duration.value);
+  fd.append("orientation", form.orientation.value);
+  fd.append("bgm_volume", form.bgm_volume.value);
+  fd.append("voice_volume", form.voice_volume.value);
+  fd.append("subtitle_language", form.subtitle_language?.value || "en");
+  fd.append("audio_language", form.audio_language?.value || "zh");
+  fd.append("target_narration_language", form.target_narration_language?.value || "en-US");
+  fd.append("narration_style", form.narration_style?.value || "suspense");
+  fd.append("narrator_voice", form.narrator_voice?.value || "en_female");
+  fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
+  fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "bottom");
+  fd.append("keep_vocals", form.keep_vocals.checked);
+  fd.append("enable_asr", form.enable_asr.checked);
+  fd.append("mask_enabled", form.mask_enabled.checked);
+  for (const k of ["mask_x", "mask_y", "mask_w", "mask_h"]) fd.append(k, form[k].value);
+  fd.append("dedupe_enabled", form.dedupe_enabled.checked);
+  fd.append("dedupe_frame_sample", form.dedupe_frame_sample.value);
+  fd.append("dedupe_mirror", form.dedupe_mirror.checked);
+  fd.append("dedupe_zoom", form.dedupe_zoom.value);
+  fd.append("dedupe_brightness", form.dedupe_brightness.value);
+  fd.append("dedupe_contrast", form.dedupe_contrast.value);
+  fd.append("dedupe_saturation", form.dedupe_saturation.value);
+  fd.append("dedupe_effect", form.dedupe_effect.value);
+  fd.append("overlay_enabled", form.overlay_enabled.checked);
+  for (const k of ["overlay_x", "overlay_y", "overlay_w", "overlay_h", "overlay_opacity"]) fd.append(k, form[k].value);
+  const textOverlayContent = form.text_overlay_content.value.trim();
+  fd.append("text_overlay_enabled", form.text_overlay_enabled.checked || !!textOverlayContent);
+  fd.append("text_overlay_content", textOverlayContent);
+  fd.append("text_overlay_x", form.text_overlay_x.value);
+  fd.append("text_overlay_y", form.text_overlay_y.value);
+  fd.append("text_overlay_size", form.text_overlay_size.value);
+  fd.append("text_overlay_opacity", form.text_overlay_opacity.value);
+
+  try {
+    const resp = await fetch("/api/jobs", { method: "POST", body: fd });
+    if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
+    const { id } = await resp.json();
+    watchJob(id);
+    refreshJobList();
+  } catch (err) {
+    alert("提交失败：" + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始生成";
+  }
+});
+
+function watchJob(id) {
+  if (evtSource) evtSource.close();
+  $("#progress-card").style.display = "";
+  $("#job-id").textContent = id;
+  $("#result-area").innerHTML = "";
+  renderStages(null);
+
+  evtSource = new EventSource(`/api/jobs/${id}/events`);
+  evtSource.onmessage = (e) => {
+    const job = JSON.parse(e.data);
+    renderStages(job);
+    if (job.status === "done" || job.status === "failed") {
+      evtSource.close();
+      renderResult(job);
+      refreshJobList();
+    }
+  };
+  evtSource.onerror = () => evtSource.close();
+  $("#progress-card").scrollIntoView({ behavior: "smooth" });
+}
+
+function renderStages(job) {
+  const ul = $("#stage-list");
+  if (!job) {
+    ul.innerHTML = '<li class="dim">等待任务数据...</li>';
+    return;
+  }
+  ul.innerHTML = "";
+  for (const [name, st] of Object.entries(job.stages)) {
+    const li = document.createElement("li");
+    const pct = st.status === "running" && st.progress ? ` ${st.progress}%` : "";
+    li.innerHTML = `<span class="stage-dot ${st.status}"></span>
+      <div class="stage-main"><strong>${escapeHtml(st.label || stageName(name))}</strong>
+      <small>${escapeHtml(st.message || "")}</small></div>
+      <span class="badge ${st.status}">${statusText(st.status)}${pct}</span>`;
+    ul.appendChild(li);
+  }
+}
+
+function renderResult(job) {
+  const area = $("#result-area");
+  if (job.status === "done" && job.artifacts.final) {
+    const dl = `/api/jobs/${job.id}/download`;
+    let extras = "";
+    const subs = job.artifacts.subtitles || {};
+    for (const [i, rel] of Object.entries(subs)) {
+      extras += ` <a class="dl" href="/api/jobs/${job.id}/artifact?name=${encodeURIComponent(rel)}">字幕${+i + 1}.srt</a>`;
+    }
+    if (job.artifacts.narration_script) {
+      extras += ` <a class="dl" href="/api/jobs/${job.id}/artifact?name=${encodeURIComponent(job.artifacts.narration_script)}">解说文案.json</a>`;
+    }
+    if (job.artifacts.tts) {
+      extras += ` <a class="dl" href="/api/jobs/${job.id}/artifact?name=${encodeURIComponent(job.artifacts.tts)}">配音信息.json</a>`;
+    }
+    if (job.artifacts.narration_subtitles) {
+      extras += ` <a class="dl" href="/api/jobs/${job.id}/artifact?name=${encodeURIComponent(job.artifacts.narration_subtitles)}">解说字幕.srt</a>`;
+    }
+    area.innerHTML = `
+      <video controls src="${dl}"></video>
+      <div class="result-links">
+        <a class="dl primary" href="${dl}">下载成品</a>
+        <a class="dl" href="/api/jobs/${job.id}/artifact?name=work/script.json">剪辑脚本.json</a>
+        ${extras}
+      </div>`;
+  } else if (job.status === "failed") {
+    area.innerHTML = `<div class="error-box">失败：${escapeHtml(job.error || "任务失败")}</div>`;
+  }
+}
+
+async function refreshJobList() {
+  const ul = $("#job-list");
+  try {
+    const jobs = await (await fetch("/api/jobs")).json();
+    ul.innerHTML = jobs.length ? "" : '<li class="dim">暂无任务</li>';
+    for (const j of jobs.slice(0, 20)) {
+      const li = document.createElement("li");
+      li.innerHTML = `<div><span class="mono">${j.id}</span><small>${j.created_at || ""}</small></div>
+        <span class="badge ${j.status === "done" ? "done" : j.status === "failed" ? "failed" : "running"}">${statusText(j.status)}</span>`;
+      li.onclick = () => watchJob(j.id);
+      ul.appendChild(li);
+    }
+  } catch {
+    ul.innerHTML = '<li class="dim">加载失败</li>';
+  }
+}
+
+function stageName(name) {
+  return {
+    probe: "素材探测",
+    audio_prep: "音频准备",
+    separate: "人声分离",
+    highlights: "高光识别",
+    beats: "节拍检测",
+    subtitles: "字幕识别",
+    plot_analysis: "剧情理解",
+    narration_script: "解说文案生成",
+    tts: "配音生成",
+    script: "剪辑脚本生成",
+    render: "渲染合成",
+  }[name] || name;
+}
+
+function statusText(s) {
+  return {
+    pending: "等待",
+    running: "进行中",
+    done: "完成",
+    failed: "失败",
+    skipped: "跳过",
+    queued: "排队中",
+  }[s] || s;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+applyMode();
+updateVoiceOptions();
+refreshJobList();

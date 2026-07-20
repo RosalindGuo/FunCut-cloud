@@ -1,0 +1,34 @@
+[app]
+# ffmpeg 可执行文件路径;留空则使用系统 PATH 中的 ffmpeg
+# (setup.bat 安装后会自动填写)
+ffmpeg_path = ""
+
+# 阿里云百炼 API Key:用于字幕识别(fun-asr)。剧情混剪模式必填
+# 获取: https://bailian.console.aliyun.com/?tab=model#/api-key(或找项目负责人要)
+dashscope_api_key = ""
+
+# Replicate API Token:用于云端人声分离(demucs)。不填则"保留人声"功能不可用
+# 获取: https://replicate.com/account/api-tokens(或找项目负责人要)
+replicate_api_token = ""
+
+# 任务数据存储目录(相对项目根)
+storage_dir = "storage"
+
+# 服务端口
+port = 8000
+
+[llm]
+# 文本 LLM(剧情理解用),OpenAI 兼容接口;默认阿里云百炼
+# api_key 通常与上面的 dashscope_api_key 相同
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key = ""
+model = "qwen-plus"
+max_tokens = 8192   # qwen-plus 上限 32768,勿超
+timeout = 180
+
+[tts]
+# ElevenLabs 英文短剧解说配音；后续可扩展西班牙语、日语、韩语、法语、泰语等多语言声音包
+provider = "elevenlabs"
+api_key = ""
+model = "eleven_multilingual_v2"
+default_voice = "english_female"

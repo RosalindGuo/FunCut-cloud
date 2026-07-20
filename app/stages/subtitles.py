@@ -1,0 +1,148 @@
+"""阶段 5:字幕识别(可选)—— 阿里云百炼 fun-asr 转写各视频音轨为 SRT。
+
+实现阿里云百炼(DashScope)录音文件转写 API,参考官方文档:
+https://help.aliyun.com/zh/model-studio/
+流程:getPolicy 获取临时 OSS 上传凭证 → 上传音频 → 提交异步转写任务 → 轮询 → 结果转 SRT
+注意:混剪后时间轴已变,SRT 仅作为源视频的字幕产物提供下载,不烧录进成品。
+"""
+import time
+from pathlib import Path
+
+import requests
+
+from .. import ffmpeg_util
+from ..config import settings
+
+BASE = "https://dashscope.aliyuncs.com"
+UPLOAD_POLICY_URL = f"{BASE}/api/v1/uploads"
+TRANSCRIPTION_URL = f"{BASE}/api/v1/services/audio/asr/transcription"
+TASK_URL = f"{BASE}/api/v1/tasks/{{task_id}}"
+MODEL = "fun-asr"
+FAILED_STATUSES = {"FAILED", "CANCELED", "UNKNOWN"}
+
+
+def _headers(extra: dict | None = None) -> dict:
+    h = {"Authorization": f"Bearer {settings.dashscope_api_key}"}
+    if extra:
+        h.update(extra)
+    return h
+
+
+def _get_policy() -> dict:
+    resp = requests.get(UPLOAD_POLICY_URL, params={"action": "getPolicy", "model": MODEL},
+                        headers=_headers(), timeout=30)
+    resp.raise_for_status()
+    data = (resp.json() or {}).get("data") or {}
+    for field in ("upload_host", "upload_dir", "policy", "signature", "oss_access_key_id"):
+        if not data.get(field):
+            raise RuntimeError(f"上传凭证缺少字段 {field},请检查百炼 API Key")
+    return data
+
+
+def _upload(policy: dict, local: Path) -> str:
+    key = f"{policy['upload_dir'].rstrip('/')}/{local.name}"
+    form = {
+        "OSSAccessKeyId": policy["oss_access_key_id"],
+        "policy": policy["policy"],
+        "Signature": policy["signature"],
+        "key": key,
+        "x-oss-object-acl": policy.get("x_oss_object_acl") or "private",
+        "x-oss-forbid-overwrite": policy.get("x_oss_forbid_overwrite") or "true",
+        "success_action_status": "200",
+    }
+    with open(local, "rb") as f:
+        resp = requests.post(policy["upload_host"], data=form,
+                             files={"file": (local.name, f)}, timeout=120)
+    resp.raise_for_status()
+    return f"oss://{key}"
+
+
+def _submit(oss_url: str) -> str:
+    resp = requests.post(
+        TRANSCRIPTION_URL,
+        headers=_headers({"X-DashScope-Async": "enable",
+                          "X-DashScope-OssResourceResolve": "enable"}),
+        json={"model": MODEL, "input": {"file_urls": [oss_url]}, "parameters": {}},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    task_id = ((resp.json().get("output") or {}).get("task_id") or "").strip()
+    if not task_id:
+        raise RuntimeError("提交转写任务失败:未返回 task_id")
+    return task_id
+
+
+def _poll(task_id: str, timeout: float = 600.0) -> dict:
+    deadline = time.time() + timeout
+    status = "PENDING"
+    while time.time() < deadline:
+        resp = requests.post(TASK_URL.format(task_id=task_id), headers=_headers(), timeout=30)
+        resp.raise_for_status()
+        output = resp.json().get("output") or {}
+        status = str(output.get("task_status") or "").upper()
+        if status == "SUCCEEDED":
+            results = output.get("results") or []
+            if not results:
+                raise RuntimeError("转写成功但未返回结果")
+            return results[0]
+        if status in FAILED_STATUSES:
+            raise RuntimeError(f"转写任务失败: {status}")
+        time.sleep(2.0)
+    raise RuntimeError(f"转写超时,最后状态: {status}")
+
+
+def _ms_to_srt(ms: float) -> str:
+    total = max(0, int(round(ms)))
+    h, total = divmod(total, 3_600_000)
+    m, total = divmod(total, 60_000)
+    s, ms_ = divmod(total, 1_000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms_:03d}"
+
+
+def _result_to_srt(result_json: dict) -> str:
+    transcripts = result_json.get("transcripts")
+    if transcripts is None and "sentences" in result_json:
+        transcripts = [{"sentences": result_json.get("sentences") or []}]
+    blocks, idx = [], 1
+    for tr in transcripts or []:
+        for sent in tr.get("sentences") or []:
+            text = str(sent.get("text") or "").strip()
+            begin, end = sent.get("begin_time"), sent.get("end_time")
+            if not text or begin is None or end is None:
+                continue
+            blocks.append(f"{idx}\n{_ms_to_srt(float(begin))} --> {_ms_to_srt(float(end))}\n{text}\n")
+            idx += 1
+    if not blocks:
+        raise RuntimeError("转写结果为空")
+    return "\n".join(blocks)
+
+
+def run(job: dict, jdir: Path) -> None:
+    work = jdir / "work"
+    srt_map = {}
+    total = len(job["media"])
+    for i, media in enumerate(job["media"]):
+        if not media["has_audio"]:
+            continue
+        job["stages"]["subtitles"]["message"] = f"转写视频 {i + 1}/{total}"
+        job["stages"]["subtitles"]["progress"] = int(i / total * 100)
+        from .. import jobstore
+        jobstore.save(job)
+
+        # 压缩上传体积:16kHz 单声道 m4a
+        m4a = work / f"asr_{i}.m4a"
+        ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ac", "1",
+                         "-ar", "16000", "-c:a", "aac", "-b:a", "48k", str(m4a)],
+                        desc="提取转写音频")
+        oss_url = _upload(_get_policy(), m4a)
+        result = _poll(_submit(oss_url))
+        url = result.get("transcription_url")
+        if not url:
+            raise RuntimeError("转写结果缺少 transcription_url")
+        resp = requests.get(url, timeout=60)
+        resp.raise_for_status()
+        srt_text = _result_to_srt(resp.json())
+        srt_file = work / f"subtitle_{i}.srt"
+        srt_file.write_text(srt_text, encoding="utf-8")
+        srt_map[str(i)] = f"work/{srt_file.name}"
+    job["artifacts"]["subtitles"] = srt_map
