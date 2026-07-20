@@ -260,8 +260,6 @@ def require_job_access(job_id: str, user: CurrentUser) -> None:
 
 
 def list_owned_job_ids(user: CurrentUser) -> set[str] | None:
-    if user.role == "admin":
-        return None
     with _connect() as conn:
         rows = conn.execute("SELECT job_id FROM job_owners WHERE user_id = ?", (user.id,)).fetchall()
     return {str(row["job_id"]) for row in rows}
