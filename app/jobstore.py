@@ -82,11 +82,13 @@ def load(job_id: str) -> dict | None:
         return json.loads(f.read_text(encoding="utf-8"))
 
 
-def list_jobs() -> list[dict]:
+def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
     jobs = []
     if not settings.jobs_root.exists():
         return jobs
     for d in sorted(settings.jobs_root.iterdir(), reverse=True):
+        if allowed_ids is not None and d.name not in allowed_ids:
+            continue
         f = d / "job.json"
         if f.exists():
             try:

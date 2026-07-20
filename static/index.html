@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Clipflow 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=19">
+  <link rel="stylesheet" href="/static/style.css?v=20">
 </head>
 <body>
   <header class="app-header">
@@ -12,7 +12,14 @@
       <h1>🎬 Clipflow</h1>
       <p>短剧二创AI剪辑工作台 · v1.3.0</p>
     </div>
-    <span class="version-pill">内测版</span>
+    <div class="header-actions">
+      <span class="version-pill">内测版</span>
+      <div id="user-pill" class="user-pill" style="display:none">
+        <span id="user-email"></span>
+        <button type="button" id="logout-btn">退出</button>
+      </div>
+      <button type="button" id="auth-entry-btn" class="auth-entry-btn">登录 / 注册</button>
+    </div>
   </header>
 
   <main class="workspace">
@@ -299,6 +306,39 @@
     </aside>
   </main>
 
-  <script src="/static/app.js?v=19"></script>
+  <div class="auth-modal" id="auth-modal" style="display:none">
+    <div class="auth-backdrop" id="auth-backdrop"></div>
+    <section class="card auth-card" id="auth-card">
+      <button type="button" class="auth-close" id="auth-close-btn" aria-label="关闭">×</button>
+      <div class="section-title">
+        <div>
+          <h2 id="auth-title">账号登录</h2>
+          <p id="auth-subtitle">登录后创建任务，历史任务仅当前账号可见。</p>
+        </div>
+      </div>
+      <div class="auth-tabs" role="tablist" aria-label="账号操作">
+        <button type="button" class="active" data-auth-mode="login">登录</button>
+        <button type="button" data-auth-mode="register">注册</button>
+        <button type="button" data-auth-mode="reset">找回密码</button>
+      </div>
+      <form id="auth-form">
+        <div class="row compact-row">
+          <label>邮箱
+            <input type="email" name="email" placeholder="name@example.com" required>
+          </label>
+          <label><span id="auth-password-label">密码</span>
+            <input type="password" name="password" minlength="6" placeholder="至少 6 位" required>
+          </label>
+        </div>
+        <p class="hint" id="auth-mode-hint">已有账号可直接登录。</p>
+        <div class="auth-actions">
+          <button type="submit" id="auth-submit-btn">登录</button>
+          <span id="auth-message" class="hint"></span>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

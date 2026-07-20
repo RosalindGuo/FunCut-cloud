@@ -38,6 +38,13 @@ body {
 
 .app-header h1 { font-size: 30px; line-height: 1.1; letter-spacing: 0; }
 .app-header p { color: var(--muted); margin-top: 6px; font-size: 14px; }
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .version-pill {
   border: 1px solid var(--line);
   background: rgba(16, 23, 34, 0.85);
@@ -45,6 +52,30 @@ body {
   border-radius: 999px;
   padding: 7px 12px;
   font-size: 12px;
+  white-space: nowrap;
+}
+.user-pill {
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: rgba(16, 23, 34, 0.85);
+  border-radius: 999px;
+  padding: 5px 6px 5px 12px;
+  color: #cbd5e1;
+  font-size: 12px;
+}
+.user-pill button {
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: #263142;
+}
+.user-pill button:hover { background: #334155; }
+.auth-entry-btn {
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 12px;
+  background: var(--blue);
   white-space: nowrap;
 }
 
@@ -138,6 +169,80 @@ button {
 }
 button:hover { background: #2563eb; }
 button:disabled { background: #334155; cursor: wait; color: #94a3b8; }
+.secondary-btn {
+  background: #263142;
+  color: #d8e2f0;
+}
+.secondary-btn:hover { background: #334155; }
+.auth-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+}
+.auth-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(3, 7, 18, 0.72);
+  backdrop-filter: blur(6px);
+}
+.auth-card {
+  position: relative;
+  z-index: 1;
+  width: min(720px, 100%);
+}
+.auth-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: #263142;
+  color: #d8e2f0;
+  font-size: 20px;
+  line-height: 1;
+}
+.auth-close:hover { background: #334155; }
+.auth-tabs {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--panel-3);
+}
+.auth-tabs button {
+  min-width: 88px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+.auth-tabs button:hover {
+  background: #1d2838;
+  color: #d8e2f0;
+}
+.auth-tabs button.active {
+  background: var(--blue);
+  color: #fff;
+}
+.auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.auth-actions button {
+  min-width: 96px;
+}
 
 #mode-switch {
   display: grid;

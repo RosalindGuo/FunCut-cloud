@@ -1,5 +1,120 @@
 const $ = (sel) => document.querySelector(sel);
 let evtSource = null;
+let currentUser = null;
+let authMode = "login";
+
+const AUTH_COPY = {
+  login: {
+    title: "账号登录",
+    subtitle: "登录后创建任务，历史任务仅当前账号可见。",
+    password: "密码",
+    hint: "已有账号可直接登录。",
+    submit: "登录",
+  },
+  register: {
+    title: "注册账号",
+    subtitle: "创建账号后即可开始生成剪辑任务。",
+    password: "设置密码",
+    hint: "密码至少 6 位，注册成功后自动登录。",
+    submit: "注册",
+  },
+  reset: {
+    title: "找回密码",
+    subtitle: "输入注册邮箱并设置新密码。",
+    password: "新密码",
+    hint: "内测版暂不发送邮件验证码，正式开放前会补充验证流程。",
+    submit: "重置密码",
+  },
+};
+
+function setAuthMode(mode) {
+  authMode = AUTH_COPY[mode] ? mode : "login";
+  const copy = AUTH_COPY[authMode];
+  $("#auth-title").textContent = copy.title;
+  $("#auth-subtitle").textContent = copy.subtitle;
+  $("#auth-password-label").textContent = copy.password;
+  $("#auth-mode-hint").textContent = copy.hint;
+  $("#auth-submit-btn").textContent = copy.submit;
+  $("#auth-message").textContent = "";
+  for (const btn of document.querySelectorAll("[data-auth-mode]")) {
+    btn.classList.toggle("active", btn.dataset.authMode === authMode);
+  }
+}
+
+function setAuthed(user) {
+  currentUser = user;
+  const authed = !!user;
+  $("#auth-entry-btn").style.display = authed ? "none" : "";
+  document.querySelector(".side-stack").style.display = authed ? "" : "none";
+  $("#user-pill").style.display = authed ? "flex" : "none";
+  $("#user-email").textContent = authed ? user.email : "";
+  if (!authed) {
+    $("#job-list").innerHTML = '<li class="dim">登录后查看我的任务</li>';
+    $("#progress-card").style.display = "none";
+    if (evtSource) evtSource.close();
+  } else {
+    closeAuthModal();
+  }
+}
+
+function openAuthModal(mode = "login", message = "") {
+  setAuthMode(mode);
+  $("#auth-modal").style.display = "grid";
+  $("#auth-message").textContent = message;
+  $("#auth-form").email.focus();
+}
+
+function closeAuthModal() {
+  $("#auth-modal").style.display = "none";
+}
+
+async function apiFetch(url, options = {}) {
+  const resp = await fetch(url, { credentials: "same-origin", ...options });
+  if (resp.status === 401) {
+    setAuthed(null);
+    throw new Error("请先登录");
+  }
+  return resp;
+}
+
+async function loadMe() {
+  try {
+    const resp = await apiFetch("/api/auth/me");
+    const data = await resp.json();
+    setAuthed(data.user);
+    refreshJobList();
+  } catch {
+    setAuthed(null);
+  }
+}
+
+async function submitAuth() {
+  const form = $("#auth-form");
+  const msg = $("#auth-message");
+  const fd = new FormData(form);
+  const endpoint = authMode === "reset" ? "reset-password" : authMode;
+  msg.textContent = AUTH_COPY[authMode].submit + "中...";
+  try {
+    const resp = await fetch(`/api/auth/${endpoint}`, {
+      method: "POST",
+      body: fd,
+      credentials: "same-origin",
+    });
+    if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
+    if (authMode === "reset") {
+      msg.textContent = "密码已重置，请使用新密码登录";
+      setAuthMode("login");
+      form.password.value = "";
+      return;
+    }
+    const data = await resp.json();
+    msg.textContent = "";
+    setAuthed(data.user);
+    refreshJobList();
+  } catch (err) {
+    msg.textContent = err.message || "操作失败";
+  }
+}
 
 const VOICE_OPTIONS = {
   "en-US": [["en_female", "女声"], ["en_male", "男声"]],
@@ -46,6 +161,21 @@ for (const radio of document.querySelectorAll('input[name="mode"]')) {
   radio.addEventListener("change", applyMode);
 }
 $("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
+
+$("#auth-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  submitAuth();
+});
+for (const btn of document.querySelectorAll("[data-auth-mode]")) {
+  btn.addEventListener("click", () => setAuthMode(btn.dataset.authMode));
+}
+$("#logout-btn").addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  setAuthed(null);
+});
+$("#auth-entry-btn").addEventListener("click", () => openAuthModal("login"));
+$("#auth-close-btn").addEventListener("click", closeAuthModal);
+$("#auth-backdrop").addEventListener("click", closeAuthModal);
 
 const maskState = { x: 10, y: 78, w: 80, h: 14 };
 const stage = $("#mask-stage");
@@ -295,6 +425,10 @@ dedupeBox.addEventListener("pointerup", () => { dedupeDrag = null; });
 
 $("#job-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!currentUser) {
+    openAuthModal("login", "请先登录或注册后再提交剪辑任务");
+    return;
+  }
   const form = e.target;
   const btn = $("#submit-btn");
   btn.disabled = true;
@@ -340,7 +474,7 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("text_overlay_opacity", form.text_overlay_opacity.value);
 
   try {
-    const resp = await fetch("/api/jobs", { method: "POST", body: fd });
+    const resp = await apiFetch("/api/jobs", { method: "POST", body: fd });
     if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
     const { id } = await resp.json();
     watchJob(id);
@@ -425,7 +559,7 @@ function renderResult(job) {
 async function refreshJobList() {
   const ul = $("#job-list");
   try {
-    const jobs = await (await fetch("/api/jobs")).json();
+    const jobs = await (await apiFetch("/api/jobs")).json();
     ul.innerHTML = jobs.length ? "" : '<li class="dim">暂无任务</li>';
     for (const j of jobs.slice(0, 20)) {
       const li = document.createElement("li");
@@ -473,4 +607,5 @@ function escapeHtml(s) {
 
 applyMode();
 updateVoiceOptions();
-refreshJobList();
+setAuthMode("login");
+loadMe();

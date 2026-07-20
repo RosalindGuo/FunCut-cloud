@@ -8,11 +8,11 @@ import logging
 import shutil
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import jobstore, orchestrator
+from . import auth, jobstore, orchestrator
 from .config import ROOT, settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -27,6 +27,7 @@ TERMINAL = {"done", "failed"}
 
 @app.on_event("startup")
 def _startup() -> None:
+    auth.init_db()
     orchestrator.start_worker()
 
 
@@ -35,8 +36,40 @@ def _safe_name(name: str, fallback: str) -> str:
     return stem or fallback
 
 
+@app.post("/api/auth/register")
+def register(response: Response, email: str = Form(...), password: str = Form(...)):
+    user = auth.create_user(email, password)
+    auth.create_session(response, user)
+    return {"user": auth.user_payload(user)}
+
+
+@app.post("/api/auth/login")
+def login(response: Response, email: str = Form(...), password: str = Form(...)):
+    user = auth.authenticate(email, password)
+    auth.create_session(response, user)
+    return {"user": auth.user_payload(user)}
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(email: str = Form(...), password: str = Form(...)):
+    auth.reset_password(email, password)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response, clipflow_session: str | None = Cookie(None)):
+    auth.clear_session(response, clipflow_session)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    return {"user": auth.user_payload(user)}
+
+
 @app.post("/api/jobs")
 async def create_job(
+    user: auth.CurrentUser = Depends(auth.get_current_user),
     videos: list[UploadFile] = File(...),
     bgm: UploadFile | None = File(None),
     outro: UploadFile | None = File(None),
@@ -137,6 +170,7 @@ async def create_job(
         "text_overlay_opacity": max(0.0, min(float(text_overlay_opacity), 1.0)),
     }
     job = jobstore.create_job(options)
+    auth.bind_job(job["id"], user.id)
     jdir = jobstore.job_dir(job["id"])
 
     for i, up in enumerate(videos):
@@ -181,8 +215,8 @@ async def create_job(
 
 
 @app.get("/api/jobs")
-def list_jobs():
-    return jobstore.list_jobs()
+def list_jobs(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    return jobstore.list_jobs(auth.list_owned_job_ids(user))
 
 
 @app.get("/api/voices")
@@ -203,17 +237,19 @@ def list_voices():
 
 
 @app.get("/api/jobs/{job_id}")
-def get_job(job_id: str):
+def get_job(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
     job = jobstore.load(job_id)
     if job is None:
         raise HTTPException(404, "任务不存在")
+    auth.require_job_access(job_id, user)
     return job
 
 
 @app.get("/api/jobs/{job_id}/events")
-async def job_events(job_id: str):
+async def job_events(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
     if jobstore.load(job_id) is None:
         raise HTTPException(404, "任务不存在")
+    auth.require_job_access(job_id, user)
 
     async def stream():
         while True:
@@ -230,16 +266,18 @@ async def job_events(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/download")
-def download(job_id: str):
+def download(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
     job = jobstore.load(job_id)
     if job is None or not job["artifacts"].get("final"):
         raise HTTPException(404, "成品尚未生成")
+    auth.require_job_access(job_id, user)
     path = jobstore.job_dir(job_id) / job["artifacts"]["final"]
     return FileResponse(path, filename=f"clipflow_{job_id}.mp4", media_type="video/mp4")
 
 
 @app.get("/api/jobs/{job_id}/artifact")
-def artifact(job_id: str, name: str):
+def artifact(job_id: str, name: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_job_access(job_id, user)
     jdir = jobstore.job_dir(job_id).resolve()
     target = (jdir / name).resolve()
     if not str(target).startswith(str(jdir)) or not target.is_file():
