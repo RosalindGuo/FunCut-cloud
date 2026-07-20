@@ -45,6 +45,7 @@ function setAuthed(user) {
   currentUser = user;
   const authed = !!user;
   $("#auth-entry-btn").style.display = authed ? "none" : "";
+  $("#admin-link").style.display = authed && user.role === "admin" ? "" : "none";
   document.querySelector(".side-stack").style.display = authed ? "" : "none";
   $("#user-pill").style.display = authed ? "flex" : "none";
   $("#user-email").textContent = authed ? user.email : "";

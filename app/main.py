@@ -67,6 +67,28 @@ def me(user: auth.CurrentUser = Depends(auth.get_current_user)):
     return {"user": auth.user_payload(user)}
 
 
+@app.get("/api/admin/overview")
+def admin_overview(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    users = auth.admin_list_users()
+    jobs = jobstore.list_admin_jobs(auth.admin_job_owners())
+    summary = jobstore.admin_summary(jobs)
+    summary["total_users"] = len(users)
+    return {"summary": summary, "users": users[:8], "jobs": jobs[:10]}
+
+
+@app.get("/api/admin/users")
+def admin_users(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    return auth.admin_list_users()
+
+
+@app.get("/api/admin/jobs")
+def admin_jobs(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    return jobstore.list_admin_jobs(auth.admin_job_owners())
+
+
 @app.post("/api/jobs")
 async def create_job(
     user: auth.CurrentUser = Depends(auth.get_current_user),
@@ -291,3 +313,8 @@ app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    return (ROOT / "static" / "admin.html").read_text(encoding="utf-8")

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Clipflow 管理后台</title>
+  <link rel="stylesheet" href="/static/style.css?v=21">
+</head>
+<body>
+  <header class="app-header">
+    <div>
+      <h1>🎬 Clipflow 管理后台</h1>
+      <p>用户管理 · 任务监控 · 内测运维</p>
+    </div>
+    <div class="header-actions">
+      <a class="admin-link" href="/">返回工作台</a>
+      <div id="user-pill" class="user-pill" style="display:none">
+        <span id="user-email"></span>
+        <button type="button" id="logout-btn">退出</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="admin-workspace">
+    <section id="admin-lock" class="card" style="display:none">
+      <div class="section-title">
+        <div>
+          <h2>需要管理员权限</h2>
+          <p>请使用管理员账号登录后进入后台。</p>
+        </div>
+      </div>
+      <a class="admin-link" href="/">返回登录</a>
+    </section>
+
+    <section id="admin-content" style="display:none">
+      <div class="metric-grid">
+        <div class="metric"><span>注册用户</span><strong id="metric-users">0</strong></div>
+        <div class="metric"><span>总任务</span><strong id="metric-jobs">0</strong></div>
+        <div class="metric"><span>生成成功</span><strong id="metric-done">0</strong></div>
+        <div class="metric"><span>失败任务</span><strong id="metric-failed">0</strong></div>
+      </div>
+
+      <section class="card">
+        <div class="section-title">
+          <div>
+            <h2>最近任务</h2>
+            <p>查看用户任务、模式、状态和失败原因。</p>
+          </div>
+          <button type="button" class="secondary-btn" id="refresh-btn">刷新</button>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>任务ID</th>
+                <th>用户</th>
+                <th>模式</th>
+                <th>目标时长</th>
+                <th>状态</th>
+                <th>创建时间</th>
+                <th>失败原因</th>
+              </tr>
+            </thead>
+            <tbody id="jobs-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-title">
+          <div>
+            <h2>用户列表</h2>
+            <p>查看账号角色、状态和任务数量。</p>
+          </div>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>邮箱</th>
+                <th>角色</th>
+                <th>状态</th>
+                <th>任务数</th>
+                <th>注册时间</th>
+                <th>最近任务</th>
+              </tr>
+            </thead>
+            <tbody id="users-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/static/admin.js?v=1"></script>
+</body>
+</html>

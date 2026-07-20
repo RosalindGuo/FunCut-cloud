@@ -14,6 +14,7 @@ from .config import settings
 DB_PATH = settings.storage_root / "clipflow.db"
 SESSION_COOKIE = "clipflow_session"
 SESSION_TTL = 60 * 60 * 24 * 30
+ADMIN_EMAILS = {"rosalind010423@gmail.com"}
 
 
 @dataclass
@@ -97,16 +98,21 @@ def user_payload(user: CurrentUser) -> dict:
     return {"id": user.id, "email": user.email, "role": user.role}
 
 
+def _role_for_email(email: str) -> str:
+    return "admin" if email in ADMIN_EMAILS else "user"
+
+
 def create_user(email: str, password: str) -> CurrentUser:
     email = _normalize_email(email)
     password_hash = _hash_password(password)
+    role = _role_for_email(email)
     try:
         with _connect() as conn:
             cur = conn.execute(
-                "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-                (email, password_hash),
+                "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
+                (email, password_hash, role),
             )
-            return CurrentUser(id=int(cur.lastrowid), email=email)
+            return CurrentUser(id=int(cur.lastrowid), email=email, role=role)
     except sqlite3.IntegrityError:
         raise HTTPException(400, "该邮箱已注册")
 
@@ -120,7 +126,11 @@ def authenticate(email: str, password: str) -> CurrentUser:
         ).fetchone()
     if not row or row["status"] != "active" or not _verify_password(password, row["password_hash"]):
         raise HTTPException(401, "邮箱或密码错误")
-    return CurrentUser(id=int(row["id"]), email=row["email"], role=row["role"])
+    role = _role_for_email(row["email"])
+    if role != row["role"]:
+        with _connect() as conn:
+            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, int(row["id"])))
+    return CurrentUser(id=int(row["id"]), email=row["email"], role=role)
 
 
 def reset_password(email: str, password: str) -> None:
@@ -182,7 +192,50 @@ def get_current_user(clipflow_session: str | None = Cookie(None)) -> CurrentUser
             row = None
     if not row or row["status"] != "active":
         raise HTTPException(401, "登录已失效")
-    return CurrentUser(id=int(row["id"]), email=row["email"], role=row["role"])
+    role = _role_for_email(row["email"])
+    if role != row["role"]:
+        with _connect() as conn:
+            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, int(row["id"])))
+    return CurrentUser(id=int(row["id"]), email=row["email"], role=role)
+
+
+def require_admin(user: CurrentUser) -> CurrentUser:
+    if user.role != "admin":
+        raise HTTPException(403, "无管理员权限")
+    return user
+
+
+def admin_list_users() -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                u.id,
+                u.email,
+                u.role,
+                u.status,
+                u.created_at,
+                COUNT(DISTINCT jo.job_id) AS job_count,
+                MAX(jo.created_at) AS last_job_at
+            FROM users u
+            LEFT JOIN job_owners jo ON jo.user_id = u.id
+            GROUP BY u.id
+            ORDER BY u.id DESC
+            """
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def admin_job_owners() -> dict[str, dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT jo.job_id, u.id AS user_id, u.email
+            FROM job_owners jo
+            JOIN users u ON u.id = jo.user_id
+            """
+        ).fetchall()
+    return {str(row["job_id"]): {"user_id": row["user_id"], "email": row["email"]} for row in rows}
 
 
 def bind_job(job_id: str, user_id: int) -> None:

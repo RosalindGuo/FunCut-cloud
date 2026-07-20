@@ -102,6 +102,44 @@ def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
     return jobs
 
 
+def list_admin_jobs(owner_map: dict[str, dict] | None = None) -> list[dict]:
+    owner_map = owner_map or {}
+    jobs = []
+    if not settings.jobs_root.exists():
+        return jobs
+    for d in sorted(settings.jobs_root.iterdir(), reverse=True):
+        f = d / "job.json"
+        if not f.exists():
+            continue
+        try:
+            job = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, KeyError):
+            continue
+        options = job.get("options", {})
+        owner = owner_map.get(job.get("id", ""))
+        jobs.append({
+            "id": job.get("id", d.name),
+            "created_at": job.get("created_at", ""),
+            "status": job.get("status", ""),
+            "error": job.get("error", ""),
+            "mode": options.get("mode", ""),
+            "target_duration": options.get("target_duration", ""),
+            "orientation": options.get("orientation", ""),
+            "owner_email": owner["email"] if owner else "",
+            "owner_user_id": owner["user_id"] if owner else None,
+            "has_output": bool(job.get("artifacts", {}).get("final")),
+        })
+    return jobs
+
+
+def admin_summary(jobs: list[dict]) -> dict:
+    total = len(jobs)
+    done = sum(1 for job in jobs if job.get("status") == "done")
+    failed = sum(1 for job in jobs if job.get("status") == "failed")
+    running = sum(1 for job in jobs if job.get("status") in {"queued", "running"})
+    return {"total_jobs": total, "done_jobs": done, "failed_jobs": failed, "active_jobs": running}
+
+
 def set_stage(job: dict, stage: str, status: str, message: str = "", progress: int | None = None) -> None:
     entry = job["stages"][stage]
     entry["status"] = status
