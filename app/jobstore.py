@@ -36,6 +36,9 @@ STAGE_LABELS = {
 }
 
 
+INTERRUPTED_MESSAGE = "服务重启导致任务中断，请重新提交任务"
+
+
 def job_dir(job_id: str) -> Path:
     return settings.jobs_root / job_id
 
@@ -138,6 +141,31 @@ def admin_summary(jobs: list[dict]) -> dict:
     failed = sum(1 for job in jobs if job.get("status") == "failed")
     running = sum(1 for job in jobs if job.get("status") in {"queued", "running"})
     return {"total_jobs": total, "done_jobs": done, "failed_jobs": failed, "active_jobs": running}
+
+
+def mark_interrupted_jobs() -> int:
+    if not settings.jobs_root.exists():
+        return 0
+    count = 0
+    for d in settings.jobs_root.iterdir():
+        f = d / "job.json"
+        if not f.exists():
+            continue
+        try:
+            job = json.loads(f.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if job.get("status") != "running":
+            continue
+        job["status"] = "failed"
+        job["error"] = INTERRUPTED_MESSAGE
+        for stage in job.get("stages", {}).values():
+            if stage.get("status") == "running":
+                stage["status"] = "failed"
+                stage["message"] = INTERRUPTED_MESSAGE
+        save(job)
+        count += 1
+    return count
 
 
 def set_stage(job: dict, stage: str, status: str, message: str = "", progress: int | None = None) -> None:

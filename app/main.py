@@ -28,6 +28,9 @@ TERMINAL = {"done", "failed"}
 @app.on_event("startup")
 def _startup() -> None:
     auth.init_db()
+    interrupted = jobstore.mark_interrupted_jobs()
+    if interrupted:
+        logging.warning("已标记 %s 个服务重启中断任务", interrupted)
     orchestrator.start_worker()
 
 

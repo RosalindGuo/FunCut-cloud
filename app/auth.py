@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import Cookie, HTTPException, Response
@@ -223,7 +224,23 @@ def admin_list_users() -> list[dict]:
             ORDER BY u.id DESC
             """
         ).fetchall()
-    return [dict(row) for row in rows]
+    users = []
+    for row in rows:
+        item = dict(row)
+        item["created_at"] = _utc_text_to_beijing(item.get("created_at"))
+        item["last_job_at"] = _utc_text_to_beijing(item.get("last_job_at"))
+        users.append(item)
+    return users
+
+
+def _utc_text_to_beijing(value: str | None) -> str:
+    if not value:
+        return ""
+    try:
+        dt = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(value)
+    return (dt + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def admin_job_owners() -> dict[str, dict]:
