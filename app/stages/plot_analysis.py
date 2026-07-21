@@ -185,6 +185,31 @@ def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, s
     return fixed, note
 
 
+def _fit_hook(plot: dict, media: list[dict]) -> tuple[dict, str]:
+    hook = plot.get("hook")
+    if not isinstance(hook, dict):
+        return plot, ""
+    try:
+        vi = int(hook["video"])
+        start = max(0.0, float(hook["start"]))
+        end = min(float(hook["end"]), float(media[vi]["duration"]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        return plot, ""
+    if end <= start:
+        return plot, ""
+    fixed = dict(plot)
+    fixed_hook = dict(hook)
+    fixed_hook["start"] = round(start, 3)
+    if end - start <= HOOK_MAX + 0.01:
+        fixed_hook["end"] = round(end, 3)
+        fixed["hook"] = fixed_hook
+        return fixed, ""
+    fixed_hook["end"] = round(start + HOOK_MAX, 3)
+    fixed_hook["reason"] = str(fixed_hook.get("reason") or "") + "（已自动压缩钩子时长）"
+    fixed["hook"] = fixed_hook
+    return fixed, f"钩子已自动压缩到 {HOOK_MAX:.0f}s"
+
+
 def run(job: dict, jdir: Path) -> None:
     srt_map = job["artifacts"].get("subtitles") or {}
     parts = []
@@ -215,7 +240,9 @@ def run(job: dict, jdir: Path) -> None:
             last_problems = [f"返回内容不是有效 JSON: {exc}"]
             continue
         fit_note = ""
+        plot, hook_note = _fit_hook(plot, job["media"])
         plot, fit_note = _fit_duration(plot, job["media"], target)
+        fit_note = "；".join(note for note in (hook_note, fit_note) if note)
         last_problems = _validate(plot, job["media"], target)
         if not last_problems:
             out = jdir / "work" / "plot.json"
