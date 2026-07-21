@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Clipflow 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=20">
+  <link rel="stylesheet" href="/static/style.css?v=22">
 </head>
 <body>
   <header class="app-header">
@@ -73,6 +73,13 @@
             <label id="outro-row">片尾贴片（可选，追加到成品结尾）
               <input type="file" name="outro" accept="video/*">
             </label>
+          </div>
+          <div id="video-order-panel" class="video-order-panel" style="display:none">
+            <div class="order-head">
+              <span>剧情理解顺序</span>
+              <small>系统将按下方顺序识别字幕、理解剧情并生成剪辑</small>
+            </div>
+            <ol id="video-order-list"></ol>
           </div>
           <div class="row compact-row">
             <label>目标时长（秒）
@@ -340,6 +347,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=20"></script>
+  <script src="/static/app.js?v=22"></script>
 </body>
 </html>

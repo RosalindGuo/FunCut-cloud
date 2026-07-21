@@ -230,6 +230,73 @@ input[type="range"] { padding: 0; accent-color: var(--blue); }
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px;
 }
+.video-order-panel {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #2b374b;
+  background: #0d1624;
+  border-radius: 8px;
+  padding: 12px;
+}
+.order-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.order-head span {
+  color: #d8e2f0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.order-head small {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+#video-order-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+#video-order-list li {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 72px 54px 54px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel-3);
+  border-radius: 8px;
+  padding: 8px;
+}
+.order-index,
+.order-size {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.order-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d8e2f0;
+  font-size: 13px;
+}
+.order-btn {
+  min-height: 30px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #263142;
+  color: #d8e2f0;
+  font-size: 12px;
+}
+.order-btn:hover { background: #334155; }
+.order-btn:disabled {
+  background: #17202d;
+  color: #5f6b7d;
+  cursor: default;
+}
 .compact-row { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .check {
   display: flex;
@@ -550,6 +617,10 @@ button:disabled { background: #334155; cursor: wait; color: #94a3b8; }
   .form-section { padding: 12px; }
   .collapsible summary { align-items: flex-start; flex-direction: column; }
   .collapsible summary small { text-align: left; }
+  .order-head { display: grid; }
+  .order-head small { text-align: left; }
+  #video-order-list li { grid-template-columns: 58px minmax(0, 1fr) 48px 48px; }
+  .order-size { display: none; }
   #stage-list li { grid-template-columns: 12px 1fr; }
   #stage-list .badge { grid-column: 2; width: fit-content; }
 }

@@ -2,6 +2,7 @@ const $ = (sel) => document.querySelector(sel);
 let evtSource = null;
 let currentUser = null;
 let authMode = "login";
+let orderedVideoFiles = [];
 
 const AUTH_COPY = {
   login: {
@@ -130,6 +131,44 @@ function currentMode() {
   return document.querySelector('input[name="mode"]:checked').value;
 }
 
+function getPrimaryVideoFile() {
+  return orderedVideoFiles[0] || $("#job-form").videos.files[0];
+}
+
+function renderVideoOrder() {
+  const panel = $("#video-order-panel");
+  const list = $("#video-order-list");
+  if (!orderedVideoFiles.length) {
+    panel.style.display = "none";
+    list.innerHTML = "";
+    return;
+  }
+  panel.style.display = "";
+  list.innerHTML = orderedVideoFiles.map((file, index) => `
+    <li>
+      <span class="order-index">视频 ${index + 1}</span>
+      <span class="order-name" title="${file.name}">${file.name}</span>
+      <span class="order-size">${(file.size / 1024 / 1024).toFixed(1)} MB</span>
+      <button type="button" class="order-btn" data-order-move="${index}" data-dir="-1" ${index === 0 ? "disabled" : ""}>上移</button>
+      <button type="button" class="order-btn" data-order-move="${index}" data-dir="1" ${index === orderedVideoFiles.length - 1 ? "disabled" : ""}>下移</button>
+    </li>
+  `).join("");
+}
+
+function syncOrderedVideosFromInput() {
+  orderedVideoFiles = Array.from($("#job-form").videos.files || []);
+  renderVideoOrder();
+}
+
+function moveOrderedVideo(index, dir) {
+  const next = index + dir;
+  if (next < 0 || next >= orderedVideoFiles.length) return;
+  [orderedVideoFiles[index], orderedVideoFiles[next]] = [orderedVideoFiles[next], orderedVideoFiles[index]];
+  renderVideoOrder();
+  if ($("#mask-toggle").checked) loadMaskPreview();
+  if ($("#dedupe-toggle").checked) loadDedupePreview();
+}
+
 function updateVoiceOptions() {
   const form = $("#job-form");
   if (!form?.target_narration_language || !form?.narrator_voice) return;
@@ -211,7 +250,7 @@ for (const name of ["mask_x", "mask_y", "mask_w", "mask_h"]) {
 }
 
 function loadMaskPreview() {
-  const file = $("#job-form").videos.files[0];
+  const file = getPrimaryVideoFile();
   const hasFile = !!file;
   stage.style.display = hasFile ? "block" : "none";
   $("#mask-nofile").style.display = hasFile ? "none" : "block";
@@ -230,8 +269,15 @@ $("#mask-time").addEventListener("input", (e) => {
 });
 
 document.querySelector("[name=videos]").addEventListener("change", () => {
+  syncOrderedVideosFromInput();
   if ($("#mask-toggle").checked) loadMaskPreview();
   if ($("#dedupe-toggle").checked) loadDedupePreview();
+});
+
+$("#video-order-list").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-order-move]");
+  if (!btn) return;
+  moveOrderedVideo(Number(btn.dataset.orderMove), Number(btn.dataset.dir));
 });
 
 let drag = null;
@@ -330,7 +376,7 @@ function syncDedupeTextPreview() {
 
 function loadDedupePreview() {
   const form = $("#job-form");
-  const videoFile = form.videos.files[0];
+  const videoFile = getPrimaryVideoFile();
   const hasVideo = !!videoFile;
   dedupeStage.style.display = hasVideo ? "block" : "none";
   $("#dedupe-nofile").style.display = hasVideo ? "none" : "block";
@@ -436,7 +482,8 @@ $("#job-form").addEventListener("submit", async (e) => {
   btn.textContent = "上传中...";
 
   const fd = new FormData();
-  for (const f of form.videos.files) fd.append("videos", f);
+  const videosToUpload = orderedVideoFiles.length ? orderedVideoFiles : Array.from(form.videos.files);
+  for (const f of videosToUpload) fd.append("videos", f);
   if (form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
   if (currentMode() === "plot" && form.outro.files[0]) fd.append("outro", form.outro.files[0]);
   if (form.dedupe_overlay.files[0]) fd.append("dedupe_overlay", form.dedupe_overlay.files[0]);
