@@ -17,6 +17,7 @@
       <a id="admin-link" class="admin-link" href="/admin" style="display:none">管理后台</a>
       <div id="user-pill" class="user-pill" style="display:none">
         <span id="user-email"></span>
+        <button type="button" id="credits-entry-btn" class="pill-action">积分 <strong id="credit-balance">0</strong></button>
         <button type="button" id="logout-btn">退出</button>
       </div>
       <button type="button" id="auth-entry-btn" class="auth-entry-btn">登录 / 注册</button>
@@ -298,6 +299,14 @@
           </div>
         </details>
 
+        <div class="billing-preview" id="billing-preview">
+          <div>
+            <span>本次预计消耗</span>
+            <strong id="billing-estimate">5 积分</strong>
+          </div>
+          <small id="billing-rule">高光剧情混剪：2分钟内5积分，超出部分3积分/分钟</small>
+        </div>
+
         <button type="submit" id="submit-btn">开始生成</button>
       </form>
     </section>
@@ -359,6 +368,37 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=28"></script>
+  <div class="auth-modal" id="credits-modal" style="display:none">
+    <div class="auth-backdrop" id="credits-backdrop"></div>
+    <section class="card credits-card">
+      <button type="button" class="auth-close" id="credits-close-btn" aria-label="关闭">×</button>
+      <div class="section-title">
+        <div>
+          <h2>我的积分</h2>
+          <p>当前为内测框架，真实支付暂未开放，可由管理员手动加积分。</p>
+        </div>
+      </div>
+      <div class="credit-summary">
+        <div><span>可用积分</span><strong id="modal-credit-balance">0</strong></div>
+        <div><span>冻结积分</span><strong id="modal-credit-frozen">0</strong></div>
+      </div>
+      <div class="plans-wrap">
+        <section>
+          <h3>积分直充包</h3>
+          <div class="plan-grid" id="topup-plans"></div>
+        </section>
+        <section>
+          <h3>会员礼包</h3>
+          <div class="plan-grid" id="membership-plans"></div>
+        </section>
+      </div>
+      <section class="ledger-section">
+        <h3>积分明细</h3>
+        <ul id="credit-ledger"><li class="dim">暂无积分记录</li></ul>
+      </section>
+    </section>
+  </div>
+
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 const $ = (sel) => document.querySelector(sel);
 let evtSource = null;
 let currentUser = null;
+let currentCredits = null;
 let authMode = "login";
 let orderedVideoFiles = [];
 
@@ -51,6 +52,8 @@ function setAuthed(user) {
   $("#user-pill").style.display = authed ? "flex" : "none";
   $("#user-email").textContent = authed ? user.email : "";
   if (!authed) {
+    currentCredits = null;
+    updateCreditUI(null);
     $("#job-list").innerHTML = '<li class="dim">登录后查看我的任务</li>';
     $("#progress-card").style.display = "none";
     if (evtSource) evtSource.close();
@@ -84,6 +87,8 @@ async function loadMe() {
     const resp = await apiFetch("/api/auth/me");
     const data = await resp.json();
     setAuthed(data.user);
+    currentCredits = data.credits || null;
+    updateCreditUI(currentCredits);
     refreshJobList();
   } catch {
     setAuthed(null);
@@ -112,10 +117,110 @@ async function submitAuth() {
     const data = await resp.json();
     msg.textContent = "";
     setAuthed(data.user);
+    currentCredits = data.credits || null;
+    updateCreditUI(currentCredits);
     refreshJobList();
   } catch (err) {
     msg.textContent = err.message || "操作失败";
   }
+}
+
+function updateCreditUI(account) {
+  const balance = account ? Number(account.balance || 0) : 0;
+  const frozen = account ? Number(account.frozen || 0) : 0;
+  $("#credit-balance").textContent = balance;
+  $("#modal-credit-balance").textContent = balance;
+  $("#modal-credit-frozen").textContent = frozen;
+}
+
+function estimateBilling() {
+  const form = $("#job-form");
+  const mode = currentMode();
+  const seconds = Math.max(5, Math.min(Number(form.target_duration.value || 30), 600));
+  if (mode === "narration") {
+    const minutes = Math.max(1, Math.ceil(seconds / 60));
+    return { amount: minutes * 10, title: "短剧解说", rule: "10积分/分钟，按目标成片时长向上取整" };
+  }
+  if (mode === "plot") {
+    const extra = Math.max(0, Math.ceil(Math.max(seconds - 120, 0) / 60));
+    return { amount: 5 + extra * 3, title: "高光剧情混剪", rule: "2分钟内5积分，超出部分3积分/分钟" };
+  }
+  return { amount: 3, title: "卡点混剪", rule: "3积分/条" };
+}
+
+function updateBillingPreview() {
+  const billing = estimateBilling();
+  $("#billing-estimate").textContent = `${billing.amount} 积分`;
+  $("#billing-rule").textContent = `${billing.title}：${billing.rule}`;
+  const balance = Number(currentCredits?.balance || 0);
+  $("#billing-preview").classList.toggle("insufficient", !!currentUser && balance < billing.amount);
+}
+
+function renderPlans(plans) {
+  const render = (items) => items.map((plan) => `
+    <div class="plan-card ${plan.featured ? "featured" : ""}">
+      ${plan.featured ? '<span class="plan-badge">高频创作者常用</span>' : ""}
+      <strong>${escapeHtml(plan.name)}</strong>
+      <span class="plan-price">¥${plan.price_yuan}</span>
+      <small>${plan.credits} 积分${plan.discount ? " · " + escapeHtml(plan.discount) : ""}</small>
+      <em>${escapeHtml(plan.tag || "")}</em>
+      <button type="button" disabled>暂未开放支付</button>
+    </div>
+  `).join("");
+  $("#topup-plans").innerHTML = render(plans.topups || []);
+  $("#membership-plans").innerHTML = render(plans.memberships || []);
+}
+
+function renderLedger(items) {
+  $("#credit-ledger").innerHTML = items?.length
+    ? items.map((item) => `
+      <li>
+        <div><strong>${creditTypeLabel(item.type)}</strong><small>${escapeHtml(item.created_at || "")}</small></div>
+        <span class="${Number(item.amount) >= 0 ? "credit-plus" : "credit-minus"}">${Number(item.amount) > 0 ? "+" : ""}${item.amount}</span>
+        <em>${escapeHtml(item.note || "")}</em>
+      </li>
+    `).join("")
+    : '<li class="dim">暂无积分记录</li>';
+}
+
+function creditTypeLabel(type) {
+  return {
+    trial_grant: "新用户赠送",
+    admin_adjust: "管理员调整",
+    job_reserve: "任务冻结",
+    job_charge_confirm: "任务扣费确认",
+    job_refund: "任务失败退回",
+  }[type] || type || "积分变动";
+}
+
+async function loadCreditsPanel() {
+  try {
+    const data = await (await apiFetch("/api/credits/me")).json();
+    currentCredits = data.account;
+    updateCreditUI(currentCredits);
+    renderPlans(data.plans || {});
+    renderLedger(data.transactions || []);
+  } catch (err) {
+    $("#topup-plans").innerHTML = '<div class="plan-card"><strong>积分信息加载失败</strong><small>请刷新页面或重新登录后再试。</small></div>';
+    $("#membership-plans").innerHTML = "";
+    $("#credit-ledger").innerHTML = `<li class="dim">${escapeHtml(err.message || "加载失败")}</li>`;
+  }
+}
+
+async function openCreditsModal() {
+  if (!currentUser) {
+    openAuthModal("login", "请先登录或注册后查看积分");
+    return;
+  }
+  $("#credits-modal").style.display = "grid";
+  $("#topup-plans").innerHTML = '<div class="plan-card"><strong>加载中...</strong><small>正在读取积分套餐</small></div>';
+  $("#membership-plans").innerHTML = "";
+  $("#credit-ledger").innerHTML = '<li class="dim">加载中...</li>';
+  await loadCreditsPanel();
+}
+
+function closeCreditsModal() {
+  $("#credits-modal").style.display = "none";
 }
 
 const QWEN_VOICE_OPTIONS = [
@@ -194,12 +299,14 @@ function applyMode() {
   } else {
     $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
   }
+  updateBillingPreview();
 }
 
 for (const radio of document.querySelectorAll('input[name="mode"]')) {
   radio.addEventListener("change", applyMode);
 }
 $("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
+$("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
 
 $("#auth-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -215,6 +322,9 @@ $("#logout-btn").addEventListener("click", async () => {
 $("#auth-entry-btn").addEventListener("click", () => openAuthModal("login"));
 $("#auth-close-btn").addEventListener("click", closeAuthModal);
 $("#auth-backdrop").addEventListener("click", closeAuthModal);
+$("#credits-entry-btn").addEventListener("click", openCreditsModal);
+$("#credits-close-btn").addEventListener("click", closeCreditsModal);
+$("#credits-backdrop").addEventListener("click", closeCreditsModal);
 
 const maskState = { x: 10, y: 78, w: 80, h: 14 };
 const stage = $("#mask-stage");
@@ -475,6 +585,12 @@ $("#job-form").addEventListener("submit", async (e) => {
     openAuthModal("login", "请先登录或注册后再提交剪辑任务");
     return;
   }
+  const billing = estimateBilling();
+  if (Number(currentCredits?.balance || 0) < billing.amount) {
+    await openCreditsModal();
+    alert(`积分不足，本次预计消耗 ${billing.amount} 积分，请联系管理员加积分或等待支付开放。`);
+    return;
+  }
   const form = e.target;
   const btn = $("#submit-btn");
   btn.disabled = true;
@@ -524,7 +640,12 @@ $("#job-form").addEventListener("submit", async (e) => {
   try {
     const resp = await apiFetch("/api/jobs", { method: "POST", body: fd });
     if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
-    const { id } = await resp.json();
+    const { id, credits } = await resp.json();
+    if (credits) {
+      currentCredits = credits;
+      updateCreditUI(currentCredits);
+      updateBillingPreview();
+    }
     watchJob(id);
     refreshJobList();
   } catch (err) {
@@ -549,6 +670,7 @@ function watchJob(id) {
     if (job.status === "done" || job.status === "failed") {
       evtSource.close();
       renderResult(job);
+      loadCreditsPanel().catch(() => {});
       refreshJobList();
     }
   };
@@ -697,4 +819,5 @@ function escapeHtml(s) {
 applyMode();
 updateVoiceOptions();
 setAuthMode("login");
+updateBillingPreview();
 loadMe();

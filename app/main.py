@@ -12,7 +12,7 @@ from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Respons
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, jobstore, orchestrator
+from . import auth, credits, jobstore, orchestrator
 from .config import ROOT, settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -31,9 +31,24 @@ MAX_TOTAL_UPLOAD_MB = 2200
 @app.on_event("startup")
 def _startup() -> None:
     auth.init_db()
+    credits.init_db()
     interrupted = jobstore.mark_interrupted_jobs()
     if interrupted:
         logging.warning("已标记 %s 个服务重启中断任务", interrupted)
+        failed_ids = set()
+        for d in settings.jobs_root.iterdir():
+            f = d / "job.json"
+            if not f.exists():
+                continue
+            try:
+                job = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if job.get("status") == "failed" and job.get("error") == jobstore.INTERRUPTED_MESSAGE:
+                failed_ids.add(str(job.get("id") or d.name))
+        refunded = credits.refund_failed_reserved_jobs(failed_ids)
+        if refunded:
+            logging.warning("已退回 %s 个中断任务的冻结积分", refunded)
     orchestrator.start_worker()
 
 
@@ -50,15 +65,17 @@ def _upload_size_mb(up: UploadFile) -> float:
 @app.post("/api/auth/register")
 def register(response: Response, email: str = Form(...), password: str = Form(...)):
     user = auth.create_user(email, password)
+    credits.ensure_account(user.id, grant_trial=True)
     auth.create_session(response, user)
-    return {"user": auth.user_payload(user)}
+    return {"user": auth.user_payload(user), "credits": credits.account_payload(user)}
 
 
 @app.post("/api/auth/login")
 def login(response: Response, email: str = Form(...), password: str = Form(...)):
     user = auth.authenticate(email, password)
+    credits.ensure_account(user.id)
     auth.create_session(response, user)
-    return {"user": auth.user_payload(user)}
+    return {"user": auth.user_payload(user), "credits": credits.account_payload(user)}
 
 
 @app.post("/api/auth/reset-password")
@@ -75,13 +92,19 @@ def logout(response: Response, clipflow_session: str | None = Cookie(None)):
 
 @app.get("/api/auth/me")
 def me(user: auth.CurrentUser = Depends(auth.get_current_user)):
-    return {"user": auth.user_payload(user)}
+    return {"user": auth.user_payload(user), "credits": credits.account_payload(user)}
 
 
 @app.get("/api/admin/overview")
 def admin_overview(user: auth.CurrentUser = Depends(auth.get_current_user)):
     auth.require_admin(user)
     users = auth.admin_list_users()
+    for item in users:
+        item["credits"] = credits.account_payload(auth.CurrentUser(
+            id=int(item["id"]),
+            email=str(item["email"]),
+            role=str(item.get("role") or "user"),
+        ))
     jobs = jobstore.list_admin_jobs(auth.admin_job_owners())
     summary = jobstore.admin_summary(jobs)
     summary["total_users"] = len(users)
@@ -91,13 +114,51 @@ def admin_overview(user: auth.CurrentUser = Depends(auth.get_current_user)):
 @app.get("/api/admin/users")
 def admin_users(user: auth.CurrentUser = Depends(auth.get_current_user)):
     auth.require_admin(user)
-    return auth.admin_list_users()
+    users = auth.admin_list_users()
+    for item in users:
+        item["credits"] = credits.account_payload(auth.CurrentUser(
+            id=int(item["id"]),
+            email=str(item["email"]),
+            role=str(item.get("role") or "user"),
+        ))
+    return users
 
 
 @app.get("/api/admin/jobs")
 def admin_jobs(user: auth.CurrentUser = Depends(auth.get_current_user)):
     auth.require_admin(user)
     return jobstore.list_admin_jobs(auth.admin_job_owners())
+
+
+@app.get("/api/credits/me")
+def my_credits(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    return {
+        "account": credits.account_payload(user),
+        "transactions": credits.list_transactions(user.id, limit=30),
+        "plans": credits.plans_payload(),
+    }
+
+
+@app.get("/api/credits/plans")
+def credit_plans():
+    return credits.plans_payload()
+
+
+@app.get("/api/admin/credits/transactions")
+def admin_credit_transactions(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    return credits.list_transactions(limit=120)
+
+
+@app.post("/api/admin/credits/adjust")
+def admin_adjust_credits(
+    user_id: int = Form(...),
+    amount: int = Form(...),
+    note: str = Form(""),
+    user: auth.CurrentUser = Depends(auth.get_current_user),
+):
+    auth.require_admin(user)
+    return credits.admin_adjust(user_id, amount, note, user)
 
 
 @app.post("/api/jobs")
@@ -257,9 +318,17 @@ async def create_job(
             shutil.copyfileobj(dedupe_overlay.file, f)
         job["inputs"]["dedupe_overlay"] = f"input/{dst.name}"
 
+    billing = credits.pricing_preview(options)
+    credits.reserve_for_job(user.id, job["id"], billing)
+    job["billing"] = {
+        "amount": billing["amount"],
+        "label": billing["label"],
+        "rule": billing["rule"],
+        "status": "reserved",
+    }
     jobstore.save(job)
     orchestrator.submit(job["id"])
-    return {"id": job["id"]}
+    return {"id": job["id"], "billing": job["billing"], "credits": credits.account_payload(user)}
 
 
 @app.get("/api/jobs")

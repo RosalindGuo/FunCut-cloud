@@ -8,7 +8,7 @@ import queue
 import threading
 import traceback
 
-from . import jobstore
+from . import credits, jobstore
 from .config import settings
 from .stages import (audio_prep, beats, highlights, narration_script,
                      plot_analysis, probe, render, script, separate,
@@ -114,12 +114,16 @@ def _run_job(job_id: str) -> None:
             job["status"] = "failed"
             job["error"] = f"{jobstore.STAGE_LABELS[stage_name]}失败: {msg[:500]}"
             job["user_error"] = _friendly_error(stage_name, msg)
+            job["billing"] = {**job.get("billing", {}), "status": "refunded"}
             jobstore.finish_job(job, "failed")
+            credits.settle_job(job_id, success=False, note="任务失败，积分自动退回")
             return
         jobstore.set_stage(job, stage_name, "done")
         logger.info("[%s] 阶段完成: %s", job_id, stage_name)
 
+    job["billing"] = {**job.get("billing", {}), "status": "charged"}
     jobstore.finish_job(job, "done")
+    credits.settle_job(job_id, success=True, note="任务完成，确认扣费")
     logger.info("[%s] 任务完成", job_id)
 
 

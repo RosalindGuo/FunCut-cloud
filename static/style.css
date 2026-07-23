@@ -71,6 +71,12 @@ body {
   background: #263142;
 }
 .user-pill button:hover { background: #334155; }
+.user-pill .pill-action {
+  background: rgba(34, 197, 94, 0.16);
+  color: #bbf7d0;
+  border: 1px solid rgba(34, 197, 94, 0.28);
+}
+.user-pill .pill-action strong { color: #ffffff; }
 .auth-entry-btn {
   border-radius: 999px;
   padding: 8px 12px;
@@ -329,6 +335,38 @@ button:disabled { background: #334155; cursor: wait; color: #94a3b8; }
   color: #d8e2f0;
 }
 .secondary-btn:hover { background: #334155; }
+.mini-btn {
+  padding: 5px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.billing-preview {
+  border: 1px solid rgba(59, 130, 246, 0.3);
+  background: rgba(59, 130, 246, 0.1);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+.billing-preview div {
+  display: grid;
+  gap: 3px;
+}
+.billing-preview span,
+.billing-preview small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.billing-preview strong {
+  color: #dbeafe;
+  font-size: 20px;
+}
+.billing-preview.insufficient {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(127, 29, 29, 0.2);
+}
 .auth-modal {
   position: fixed;
   inset: 0;
@@ -336,18 +374,129 @@ button:disabled { background: #334155; cursor: wait; color: #94a3b8; }
   display: grid;
   place-items: center;
   padding: 18px;
+  isolation: isolate;
 }
 .auth-backdrop {
   position: absolute;
   inset: 0;
+  z-index: 0;
   background: rgba(3, 7, 18, 0.72);
   backdrop-filter: blur(6px);
 }
 .auth-card {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   width: min(720px, 100%);
 }
+.credits-card {
+  position: relative;
+  z-index: 2;
+  width: min(920px, calc(100vw - 36px));
+  max-height: min(86vh, 820px);
+  overflow: auto;
+  background: #151b24;
+  border: 1px solid #344155;
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.55);
+}
+.credit-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.credit-summary div {
+  border: 1px solid var(--line-soft);
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 14px;
+}
+.credit-summary span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.credit-summary strong {
+  font-size: 28px;
+}
+.plans-wrap {
+  display: grid;
+  gap: 16px;
+}
+.plans-wrap h3,
+.ledger-section h3 {
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+.plan-card {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel-2);
+  border-radius: 10px;
+  padding: 13px;
+}
+.plan-card.featured {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.14), var(--panel-2));
+}
+.plan-badge {
+  width: fit-content;
+  border-radius: 999px;
+  padding: 3px 7px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 700;
+}
+.plan-card strong { font-size: 15px; }
+.plan-price {
+  font-size: 24px;
+  font-weight: 800;
+}
+.plan-card small,
+.plan-card em {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+}
+.plan-card button {
+  margin-top: 4px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.ledger-section {
+  margin-top: 16px;
+}
+#credit-ledger {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+#credit-ledger li {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  background: var(--panel-2);
+}
+#credit-ledger small,
+#credit-ledger em {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+}
+.credit-plus { color: #86efac !important; font-weight: 700; }
+.credit-minus { color: #fca5a5 !important; font-weight: 700; }
 .auth-close {
   position: absolute;
   top: 12px;
