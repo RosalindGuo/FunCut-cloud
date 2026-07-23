@@ -369,22 +369,28 @@ def run(job: dict, jdir: Path) -> None:
 
     narration_audio = script.get("narration_audio")
     if narration_audio and script.get("bgm"):
-        mix = (f"[1:a]volume={voice_vol}[na];"
-               f"[2:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-               f"[na][ba]amix=inputs=2:duration=first:normalize=0[aout]")
+        # Narration-first mix: normalize voice loudness, duck BGM only while
+        # narration is present, then limit the final mix to avoid clipping.
+        mix = (
+            f"[1:a]volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[na_mix][na_sc];"
+            f"[2:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+            "[ba][na_sc]sidechaincompress=threshold=0.03:ratio=6:attack=300:release=800:makeup=1[ducked];"
+            "[na_mix][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+        )
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
              "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
-            desc="解说+BGM 混音导出",
+            desc="解说优先混音导出",
         )
     elif narration_audio:
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"volume={voice_vol}", *AAC, "-t", f"{duration:.3f}", str(final)],
-            desc="解说导出",
+             "-af", f"volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.95",
+             *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="解说响度优化导出",
         )
     elif script.get("bgm") and with_audio:
         mix = (f"[0:a]volume={voice_vol}[va];"

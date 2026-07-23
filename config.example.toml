@@ -7,8 +7,7 @@ ffmpeg_path = ""
 # 获取: https://bailian.console.aliyun.com/?tab=model#/api-key(或找项目负责人要)
 dashscope_api_key = ""
 
-# Replicate API Token:用于云端人声分离(demucs)。不填则"保留人声"功能不可用
-# 获取: https://replicate.com/account/api-tokens(或找项目负责人要)
+# 旧版 Replicate Token 字段保留兼容；当前 8001/云端版本人声分离默认走阿里云 IMS
 replicate_api_token = ""
 
 # 任务数据存储目录(相对项目根)
@@ -27,8 +26,15 @@ max_tokens = 8192   # qwen-plus 上限 32768,勿超
 timeout = 180
 
 [tts]
-# ElevenLabs 英文短剧解说配音；后续可扩展西班牙语、日语、韩语、法语、泰语等多语言声音包
-provider = "elevenlabs"
+# 阿里云百炼 Qwen TTS；api_key 通常与 dashscope_api_key 相同
+provider = "aliyun"
 api_key = ""
 model = "eleven_multilingual_v2"
-default_voice = "english_female"
+default_voice = "qwen_jennifer"
+aliyun_model = "qwen3-tts-flash"
+aliyun_voice = "Jennifer"
+
+[aliyun_ims]
+# 当前代码通过环境变量读取 IMS/OSS 参数:
+# ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET / ALIYUN_OSS_BUCKET / ALIYUN_REGION
+# 用于 MusicDemix 人声伴奏分离。正式上线建议使用公司 RAM 子账号。

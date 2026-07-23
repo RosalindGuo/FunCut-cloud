@@ -18,10 +18,12 @@ class LLMSettings:
 
 @dataclass
 class TTSSettings:
-    provider: str = "elevenlabs"
+    provider: str = "aliyun"
     api_key: str = ""
     model: str = "eleven_multilingual_v2"
-    default_voice: str = "rachel"
+    default_voice: str = "qwen_jennifer"
+    aliyun_model: str = "qwen3-tts-flash"
+    aliyun_voice: str = "Jennifer"
 
 
 @dataclass
@@ -73,6 +75,8 @@ def _load() -> Settings:
             api_key=str(env.get("TTS_API_KEY", tts.get("api_key", ""))).strip(),
             model=str(env.get("TTS_MODEL", tts.get("model", TTSSettings.model))).strip(),
             default_voice=str(env.get("TTS_DEFAULT_VOICE", tts.get("default_voice", TTSSettings.default_voice))).strip(),
+            aliyun_model=str(env.get("ALIYUN_TTS_MODEL", tts.get("aliyun_model", TTSSettings.aliyun_model))).strip(),
+            aliyun_voice=str(env.get("ALIYUN_TTS_VOICE", tts.get("aliyun_voice", TTSSettings.aliyun_voice))).strip(),
         ),
     )
 

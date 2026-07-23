@@ -118,14 +118,14 @@ async function submitAuth() {
   }
 }
 
-const VOICE_OPTIONS = {
-  "en-US": [["en_female", "女声"], ["en_male", "男声"]],
-  "es-ES": [["es_female", "女声"], ["es_male", "男声"]],
-  "ja-JP": [["ja_female", "女声"], ["ja_male", "男声"]],
-  "ko-KR": [["ko_female", "女声"], ["ko_male", "男声"]],
-  "fr-FR": [["fr_female", "女声"], ["fr_male", "男声"]],
-  "th-TH": [["th_female", "女声"], ["th_male", "男声"]],
-};
+const QWEN_VOICE_OPTIONS = [
+  ["qwen_jennifer", "英文女声·原生清晰"],
+  ["qwen_aiden", "英文男声·原生自然"],
+  ["qwen_neil", "英文男声·正式感"],
+  ["qwen_ryan", "英文男声·美式叙事"],
+  ["qwen_katerina", "英文女声·成熟叙事"],
+  ["qwen_elias", "英文女声·叙事感"],
+];
 
 function currentMode() {
   return document.querySelector('input[name="mode"]:checked').value;
@@ -172,8 +172,7 @@ function moveOrderedVideo(index, dir) {
 function updateVoiceOptions() {
   const form = $("#job-form");
   if (!form?.target_narration_language || !form?.narrator_voice) return;
-  const language = form.target_narration_language.value || "en-US";
-  const options = VOICE_OPTIONS[language] || VOICE_OPTIONS["en-US"];
+  const options = QWEN_VOICE_OPTIONS;
   form.narrator_voice.innerHTML = options
     .map(([value, label]) => `<option value="${value}">${label}</option>`)
     .join("");
@@ -496,7 +495,8 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("audio_language", form.audio_language?.value || "zh");
   fd.append("target_narration_language", form.target_narration_language?.value || "en-US");
   fd.append("narration_style", form.narration_style?.value || "suspense");
-  fd.append("narrator_voice", form.narrator_voice?.value || "en_female");
+  fd.append("narration_perspective", form.narration_perspective?.value || "third_person");
+  fd.append("narrator_voice", form.narrator_voice?.value || "qwen_neil");
   fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
   fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "bottom");
   fd.append("keep_vocals", form.keep_vocals.checked);
@@ -563,15 +563,34 @@ function renderStages(job) {
     return;
   }
   ul.innerHTML = "";
-  for (const [name, st] of Object.entries(job.stages)) {
+  for (const name of visibleStageNames(job)) {
+    const st = job.stages[name];
+    if (!st) continue;
     const li = document.createElement("li");
     const pct = st.status === "running" && st.progress ? ` ${st.progress}%` : "";
+    const elapsed = stageDurationText(st);
+    const badgeText = `${statusText(st.status)}${pct}${elapsed ? " · " + elapsed : ""}`;
     li.innerHTML = `<span class="stage-dot ${st.status}"></span>
       <div class="stage-main"><strong>${escapeHtml(st.label || stageName(name))}</strong>
       <small>${escapeHtml(st.message || "")}</small></div>
-      <span class="badge ${st.status}">${statusText(st.status)}${pct}</span>`;
+      <span class="badge ${st.status}">${badgeText}</span>`;
     ul.appendChild(li);
   }
+}
+
+function visibleStageNames(job) {
+  const mode = job.options?.mode || "beat";
+  const keepVocals = Boolean(job.options?.keep_vocals);
+  const enableAsr = Boolean(job.options?.enable_asr);
+  const routes = {
+    plot: ["probe", "audio_prep", "subtitles", "plot_analysis", "script", "render"],
+    narration: ["probe", "audio_prep", "subtitles", "plot_analysis", "narration_script", "tts", "script", "render"],
+    beat: ["probe", "audio_prep", "highlights", "beats", "script", "render"],
+  };
+  const names = [...(routes[mode] || routes.beat)];
+  if (keepVocals) names.splice(2, 0, "separate");
+  if (mode === "beat" && enableAsr) names.splice(names.indexOf("script"), 0, "subtitles");
+  return names;
 }
 
 function renderResult(job) {
@@ -600,7 +619,7 @@ function renderResult(job) {
         ${extras}
       </div>`;
   } else if (job.status === "failed") {
-    area.innerHTML = `<div class="error-box">失败：${escapeHtml(job.error || "任务失败")}</div>`;
+    area.innerHTML = `<div class="error-box">失败：${escapeHtml(job.user_error || job.error || "任务失败")}</div>`;
   }
 }
 
@@ -611,8 +630,9 @@ async function refreshJobList() {
     ul.innerHTML = jobs.length ? "" : '<li class="dim">暂无任务</li>';
     for (const j of jobs.slice(0, 20)) {
       const li = document.createElement("li");
+      const duration = j.duration_seconds ? ` · ${formatDuration(j.duration_seconds)}` : "";
       li.innerHTML = `<div><span class="mono">${j.id}</span><small>${j.created_at || ""}</small></div>
-        <span class="badge ${j.status === "done" ? "done" : j.status === "failed" ? "failed" : "running"}">${statusText(j.status)}</span>`;
+        <span class="badge ${j.status === "done" ? "done" : j.status === "failed" ? "failed" : "running"}">${statusText(j.status)}${duration}</span>`;
       li.onclick = () => watchJob(j.id);
       ul.appendChild(li);
     }
@@ -646,6 +666,27 @@ function statusText(s) {
     skipped: "跳过",
     queued: "排队中",
   }[s] || s;
+}
+
+function stageDurationText(st) {
+  if (st.duration_seconds) return formatDuration(st.duration_seconds);
+  if (st.status === "running" && st.started_at) {
+    const start = new Date(String(st.started_at).replace(" ", "T"));
+    const seconds = (Date.now() - start.getTime()) / 1000;
+    if (Number.isFinite(seconds) && seconds > 1) return formatDuration(seconds);
+  }
+  return "";
+}
+
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) return `${s}秒`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  if (m < 60) return rest ? `${m}分${rest}秒` : `${m}分`;
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  return mm ? `${h}小时${mm}分` : `${h}小时`;
 }
 
 function escapeHtml(s) {

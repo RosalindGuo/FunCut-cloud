@@ -63,7 +63,9 @@ def _run_job(job_id: str) -> None:
     if job is None:
         logger.error("任务不存在: %s", job_id)
         return
+    import time
     job["status"] = "running"
+    job["started_at"] = job.get("started_at") or time.strftime("%Y-%m-%d %H:%M:%S")
     jobstore.save(job)
     jdir = jobstore.job_dir(job_id)
 
@@ -80,6 +82,11 @@ def _run_job(job_id: str) -> None:
         if mode == "plot" and stage_name in ("highlights", "beats"):
             jobstore.set_stage(job, stage_name, "skipped", "剧情模式不需要")
             continue
+        if mode == "narration" and stage_name == "plot_analysis":
+            job["stages"][stage_name]["label"] = "剧情理解分析"
+            jobstore.set_stage(job, stage_name, "running", "理解剧情脉络", 50)
+            jobstore.set_stage(job, stage_name, "done", "剧情理解完成")
+            continue
         if mode != "plot" and stage_name == "plot_analysis":
             jobstore.set_stage(job, stage_name, "skipped", "仅剧情模式使用")
             continue
@@ -93,8 +100,8 @@ def _run_job(job_id: str) -> None:
                 continue
         # 未开启人声保留或未配置 token 时跳过人声分离
         if stage_name == "separate":
-            if not job["options"].get("keep_vocals") or not settings.replicate_api_token:
-                jobstore.set_stage(job, stage_name, "skipped", "未启用或未配置 API Token")
+            if not job["options"].get("keep_vocals"):
+                jobstore.set_stage(job, stage_name, "skipped", "未启用")
                 continue
         jobstore.set_stage(job, stage_name, "running")
         logger.info("[%s] 阶段开始: %s", job_id, stage_name)
@@ -106,11 +113,30 @@ def _run_job(job_id: str) -> None:
             jobstore.set_stage(job, stage_name, "failed", msg[:2000])
             job["status"] = "failed"
             job["error"] = f"{jobstore.STAGE_LABELS[stage_name]}失败: {msg[:500]}"
-            jobstore.save(job)
+            job["user_error"] = _friendly_error(stage_name, msg)
+            jobstore.finish_job(job, "failed")
             return
         jobstore.set_stage(job, stage_name, "done")
         logger.info("[%s] 阶段完成: %s", job_id, stage_name)
 
-    job["status"] = "done"
-    jobstore.save(job)
+    jobstore.finish_job(job, "done")
     logger.info("[%s] 任务完成", job_id)
+
+
+def _friendly_error(stage_name: str, message: str) -> str:
+    text = message.lower()
+    if "api key" in text or "accesskey" in text or "unauthorized" in text:
+        return "服务配置异常，请检查对应 API Key 或云服务权限后重试。"
+    if "rate limit" in text or "requests rate limit" in text:
+        return "云服务请求过于频繁，请稍后重试。"
+    if "timeout" in text or "timed out" in text or "超时" in text:
+        return "云服务处理超时，请稍后重试，或减少本次上传素材数量。"
+    if "proxy" in text or "connection" in text or "连接" in text:
+        return "网络连接异常，请稍后重试。"
+    if "musicdemix" in text or "人声分离" in text:
+        return "人声分离失败，请换一条素材或稍后重试。"
+    if "llm" in text or "json" in text or stage_name in {"plot_analysis", "narration_script"}:
+        return "剧情理解生成失败，请减少素材数量或重新提交任务。"
+    if "ffmpeg" in text or "渲染" in text or "exit" in text:
+        return "视频渲染失败，请降低目标时长或减少素材数量后重试。"
+    return f"{jobstore.STAGE_LABELS.get(stage_name, '任务阶段')}失败，请调整素材后重试。"

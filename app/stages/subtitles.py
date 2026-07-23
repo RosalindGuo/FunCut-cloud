@@ -13,6 +13,9 @@ import requests
 from .. import ffmpeg_util
 from ..config import settings
 
+HTTP = requests.Session()
+HTTP.trust_env = False
+
 BASE = "https://dashscope.aliyuncs.com"
 UPLOAD_POLICY_URL = f"{BASE}/api/v1/uploads"
 TRANSCRIPTION_URL = f"{BASE}/api/v1/services/audio/asr/transcription"
@@ -29,8 +32,8 @@ def _headers(extra: dict | None = None) -> dict:
 
 
 def _get_policy() -> dict:
-    resp = requests.get(UPLOAD_POLICY_URL, params={"action": "getPolicy", "model": MODEL},
-                        headers=_headers(), timeout=30)
+    resp = HTTP.get(UPLOAD_POLICY_URL, params={"action": "getPolicy", "model": MODEL},
+                    headers=_headers(), timeout=30)
     resp.raise_for_status()
     data = (resp.json() or {}).get("data") or {}
     for field in ("upload_host", "upload_dir", "policy", "signature", "oss_access_key_id"):
@@ -51,14 +54,14 @@ def _upload(policy: dict, local: Path) -> str:
         "success_action_status": "200",
     }
     with open(local, "rb") as f:
-        resp = requests.post(policy["upload_host"], data=form,
-                             files={"file": (local.name, f)}, timeout=120)
+        resp = HTTP.post(policy["upload_host"], data=form,
+                         files={"file": (local.name, f)}, timeout=120)
     resp.raise_for_status()
     return f"oss://{key}"
 
 
 def _submit(oss_url: str) -> str:
-    resp = requests.post(
+    resp = HTTP.post(
         TRANSCRIPTION_URL,
         headers=_headers({"X-DashScope-Async": "enable",
                           "X-DashScope-OssResourceResolve": "enable"}),
@@ -76,7 +79,7 @@ def _poll(task_id: str, timeout: float = 600.0) -> dict:
     deadline = time.time() + timeout
     status = "PENDING"
     while time.time() < deadline:
-        resp = requests.post(TASK_URL.format(task_id=task_id), headers=_headers(), timeout=30)
+        resp = HTTP.post(TASK_URL.format(task_id=task_id), headers=_headers(), timeout=30)
         resp.raise_for_status()
         output = resp.json().get("output") or {}
         status = str(output.get("task_status") or "").upper()
@@ -134,12 +137,14 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ac", "1",
                          "-ar", "16000", "-c:a", "aac", "-b:a", "48k", str(m4a)],
                         desc="提取转写音频")
+        jobstore.add_usage(job, "aliyun_asr_audio_seconds", float(media.get("duration") or 0))
+        jobstore.add_usage(job, "aliyun_asr_requests", 1)
         oss_url = _upload(_get_policy(), m4a)
         result = _poll(_submit(oss_url))
         url = result.get("transcription_url")
         if not url:
             raise RuntimeError("转写结果缺少 transcription_url")
-        resp = requests.get(url, timeout=60)
+        resp = HTTP.get(url, timeout=60)
         resp.raise_for_status()
         srt_text = _result_to_srt(resp.json())
         srt_file = work / f"subtitle_{i}.srt"

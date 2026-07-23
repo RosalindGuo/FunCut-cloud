@@ -25,6 +25,24 @@ function statusLabel(status) {
   return labels[status] || status || "-";
 }
 
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (!s) return "-";
+  if (s < 60) return `${s}秒`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return rest ? `${m}分${rest}秒` : `${m}分`;
+}
+
+function usageSummary(usage = {}) {
+  const parts = [];
+  if (usage.aliyun_asr_audio_seconds) parts.push(`ASR ${formatDuration(usage.aliyun_asr_audio_seconds)}`);
+  if (usage.aliyun_demix_audio_seconds) parts.push(`人声 ${formatDuration(usage.aliyun_demix_audio_seconds)}`);
+  if (usage.aliyun_tts_characters) parts.push(`TTS ${Math.round(usage.aliyun_tts_characters)}字`);
+  if (usage.aliyun_llm_requests) parts.push(`LLM ${Math.round(usage.aliyun_llm_requests)}次`);
+  return parts.join(" / ") || "-";
+}
+
 function renderUsers(users) {
   $("#users-body").innerHTML = users.length
     ? users.map((user) => `
@@ -49,12 +67,14 @@ function renderJobs(jobs) {
         <td>${escapeHtml(job.owner_email || "未绑定")}</td>
         <td>${MODE_LABELS[job.mode] || escapeHtml(job.mode || "-")}</td>
         <td>${job.target_duration ? `${job.target_duration}s` : "-"}</td>
+        <td>${formatDuration(job.duration_seconds)}</td>
+        <td>${escapeHtml(usageSummary(job.usage))}</td>
         <td><span class="status-pill status-${escapeHtml(job.status)}">${statusLabel(job.status)}</span></td>
         <td>${escapeHtml(job.created_at || "-")}</td>
-        <td class="admin-error">${escapeHtml(job.error || "-")}</td>
+        <td class="admin-error">${escapeHtml(job.user_error || job.error || "-")}</td>
       </tr>
     `).join("")
-    : '<tr><td colspan="7">暂无任务</td></tr>';
+    : '<tr><td colspan="9">暂无任务</td></tr>';
 }
 
 async function apiGet(url) {

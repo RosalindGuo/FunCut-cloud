@@ -23,6 +23,9 @@ ALLOWED_VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".ts"}
 ALLOWED_AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 ALLOWED_IMAGE = {".png", ".jpg", ".jpeg", ".webp"}
 TERMINAL = {"done", "failed"}
+MAX_VIDEO_FILES = 10
+MAX_SINGLE_UPLOAD_MB = 900
+MAX_TOTAL_UPLOAD_MB = 2200
 
 
 @app.on_event("startup")
@@ -37,6 +40,11 @@ def _startup() -> None:
 def _safe_name(name: str, fallback: str) -> str:
     stem = Path(name or fallback).name.replace("'", "_").replace('"', "_")
     return stem or fallback
+
+
+def _upload_size_mb(up: UploadFile) -> float:
+    size = getattr(up, "size", None)
+    return round(float(size or 0) / 1024 / 1024, 2)
 
 
 @app.post("/api/auth/register")
@@ -113,7 +121,8 @@ async def create_job(
     audio_language: str = Form("zh"),
     target_narration_language: str = Form("en-US"),
     narration_style: str = Form("suspense"),
-    narrator_voice: str = Form("english_female"),
+    narration_perspective: str = Form("third_person"),
+    narrator_voice: str = Form("qwen_neil"),
     generate_narration_subtitles: bool = Form(True),
     narration_subtitle_position: str = Form("bottom"),
     dedupe_enabled: bool = Form(False),
@@ -137,14 +146,23 @@ async def create_job(
 ):
     if not videos:
         raise HTTPException(400, "至少上传一个视频")
+    if len(videos) > MAX_VIDEO_FILES:
+        raise HTTPException(400, f"单次最多上传 {MAX_VIDEO_FILES} 个视频，请拆分任务后再提交")
+    known_sizes = [_upload_size_mb(up) for up in videos if _upload_size_mb(up) > 0]
+    if known_sizes:
+        too_large = [up.filename for up in videos if _upload_size_mb(up) > MAX_SINGLE_UPLOAD_MB]
+        if too_large:
+            raise HTTPException(400, f"单个视频超过 {MAX_SINGLE_UPLOAD_MB}MB，请压缩后再上传: {too_large[0]}")
+        if sum(known_sizes) > MAX_TOTAL_UPLOAD_MB:
+            raise HTTPException(400, f"单次上传总大小超过 {MAX_TOTAL_UPLOAD_MB}MB，请减少素材数量后重试")
     mode = mode if mode in ("beat", "plot", "narration") else "beat"
     if mode in ("plot", "narration"):
         if not settings.dashscope_api_key:
             raise HTTPException(400, "剧情混剪需要配置阿里云百炼 API Key(字幕识别)")
         if not settings.llm.api_key:
             raise HTTPException(400, "剧情混剪需要配置 LLM API Key(config.toml [llm] 段)")
-    if mode == "narration" and not settings.tts.api_key:
-        raise HTTPException(400, "短剧解说需要配置配音服务 API Key(config.toml [tts] api_key)")
+    if mode == "narration" and not (settings.dashscope_api_key or settings.llm.api_key or settings.tts.api_key):
+        raise HTTPException(400, "短剧解说需要配置阿里云百炼 API Key(配音生成)")
     clean_text_overlay_content = text_overlay_content.strip()[:120]
     options = {
         "mode": mode,
@@ -160,10 +178,15 @@ async def create_job(
         "audio_language": audio_language,
         "target_narration_language": (
             target_narration_language
-            if target_narration_language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "th-TH")
+            if target_narration_language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "pt-PT", "ru-RU", "de-DE", "zh-CN")
             else "en-US"
         ),
         "narration_style": narration_style,
+        "narration_perspective": (
+            narration_perspective
+            if narration_perspective in ("third_person", "first_person")
+            else "third_person"
+        ),
         "narrator_voice": narrator_voice,
         "generate_narration_subtitles": generate_narration_subtitles,
         "narration_subtitle_position": (
@@ -247,11 +270,14 @@ def list_jobs(user: auth.CurrentUser = Depends(auth.get_current_user)):
 @app.get("/api/voices")
 def list_voices():
     voices = []
-    for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "th-TH"):
-        prefix = language.split("-")[0]
+    for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "pt-PT", "ru-RU", "de-DE", "zh-CN"):
         voices.extend([
-            {"id": f"{prefix}_female", "name": "女声", "language": language, "provider": "internal"},
-            {"id": f"{prefix}_male", "name": "男声", "language": language, "provider": "internal"},
+            {"id": "qwen_jennifer", "name": "英文女声·原生清晰", "language": language, "provider": "qwen"},
+            {"id": "qwen_aiden", "name": "英文男声·原生自然", "language": language, "provider": "qwen"},
+            {"id": "qwen_neil", "name": "英文男声·正式感", "language": language, "provider": "qwen"},
+            {"id": "qwen_ryan", "name": "英文男声·美式叙事", "language": language, "provider": "qwen"},
+            {"id": "qwen_katerina", "name": "英文女声·成熟叙事", "language": language, "provider": "qwen"},
+            {"id": "qwen_elias", "name": "英文女声·叙事感", "language": language, "provider": "qwen"},
         ])
     return voices
     # Legacy fallback below is intentionally unreachable and can be removed later.

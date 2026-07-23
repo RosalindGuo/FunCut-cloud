@@ -10,6 +10,7 @@ from ..config import settings
 
 MAX_RETRIES = 2
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
+_CJK_TEXT = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 
 STYLE_LABELS = {
@@ -19,13 +20,30 @@ STYLE_LABELS = {
     "fast": "fast-paced short drama recap",
 }
 
+PERSPECTIVE_LABELS = {
+    "third_person": {
+        "name": "third-person narrator",
+        "rule": "Use an outside narrator voice. Refer to characters as she/he/they, the heroine, the male lead, the Lu heir, or role-based descriptions. Do not use first-person narration except inside short quoted dialogue.",
+    },
+    "first_person": {
+        "name": "first-person heroine POV",
+        "rule": "Tell the recap from the core heroine/protagonist's point of view. Use I/me/my naturally and keep the same narrator identity throughout. Do not switch into another character's POV.",
+    },
+}
+
+_FIRST_PERSON_RE = re.compile(r"\b(I|me|my|mine|myself|we|us|our|ours)\b", re.IGNORECASE)
+_THIRD_PERSON_RE = re.compile(r"\b(she|her|hers|he|him|his|they|them|their|heroine|protagonist|woman|girl|wife|fiancee)\b", re.IGNORECASE)
+
 LANGUAGE_LABELS = {
     "en-US": {"name": "English", "locale": "en-US", "words_per_second": 2.35, "line_rule": "8-22 English words"},
     "es-ES": {"name": "Spanish", "locale": "es-ES", "words_per_second": 2.25, "line_rule": "8-20 Spanish words"},
     "ja-JP": {"name": "Japanese", "locale": "ja-JP", "words_per_second": 2.1, "line_rule": "one concise Japanese sentence"},
     "ko-KR": {"name": "Korean", "locale": "ko-KR", "words_per_second": 2.15, "line_rule": "one concise Korean sentence"},
     "fr-FR": {"name": "French", "locale": "fr-FR", "words_per_second": 2.2, "line_rule": "8-20 French words"},
-    "th-TH": {"name": "Thai", "locale": "th-TH", "words_per_second": 2.0, "line_rule": "one concise Thai sentence"},
+    "pt-PT": {"name": "Portuguese", "locale": "pt-PT", "words_per_second": 2.2, "line_rule": "8-20 Portuguese words"},
+    "ru-RU": {"name": "Russian", "locale": "ru-RU", "words_per_second": 2.05, "line_rule": "8-18 Russian words"},
+    "de-DE": {"name": "German", "locale": "de-DE", "words_per_second": 2.1, "line_rule": "8-18 German words"},
+    "zh-CN": {"name": "Chinese", "locale": "zh-CN", "words_per_second": 3.1, "line_rule": "one concise Chinese sentence"},
 }
 
 
@@ -42,6 +60,8 @@ Source policy:
 Task:
 Create a {language_name} narration plan for a {target_seconds}-second short-drama recap video.
 Style: {style}
+Narration perspective: {perspective_name}
+Perspective rule: {perspective_rule}
 Output language: {language_name} ({language_code})
 
 Rules:
@@ -52,6 +72,9 @@ Rules:
 5. Keep source ranges valid and useful for editing.
 6. Prefer conflict, reversal, betrayal, secret identity, emotional breakdown, or cliffhanger moments.
 7. The "text" field must be written in {language_name}, not English unless the target language is English.
+8. If source subtitles contain Chinese names, company names, or places, romanize them or replace them with natural {language_name} descriptions such as "the heroine", "the Lu heir", or "the Qiao family business".
+9. For non-Chinese target languages, never output Chinese characters in "summary" or any line "text".
+10. Keep the narration perspective consistent across all lines. Do not mix first-person and third-person narration.
 
 JSON format:
 {{
@@ -120,12 +143,16 @@ def _call_llm(prompt: str) -> dict:
     return json.loads(resp.json()["choices"][0]["message"]["content"])
 
 
-def _validate(plan: dict, media: list[dict], target: float) -> list[str]:
+def _validate(plan: dict, media: list[dict], target: float, language_code: str = "en-US", perspective_code: str = "third_person") -> list[str]:
     problems = []
     lines = plan.get("lines")
     if not isinstance(lines, list) or not lines:
         return ["lines is empty"]
     total = 0.0
+    reject_cjk = language_code != "zh-CN"
+    summary = str(plan.get("summary") or "")
+    if reject_cjk and _CJK_TEXT.search(summary):
+        problems.append("summary contains Chinese characters; romanize or translate all names/terms")
     for i, line in enumerate(lines):
         if not isinstance(line, dict):
             problems.append(f"lines[{i}] is not an object")
@@ -133,6 +160,8 @@ def _validate(plan: dict, media: list[dict], target: float) -> list[str]:
         text = str(line.get("text") or "").strip()
         if not text:
             problems.append(f"lines[{i}].text is empty")
+        if reject_cjk and _CJK_TEXT.search(text):
+            problems.append(f"lines[{i}].text contains Chinese characters; romanize or translate all names/terms")
         vi = line.get("video")
         if not isinstance(vi, int) or vi < 0 or vi >= len(media):
             problems.append(f"lines[{i}].video is invalid: {vi!r}")
@@ -172,9 +201,15 @@ def run(job: dict, jdir: Path) -> None:
     min_words = max(35, int(target * language["words_per_second"] * 0.85))
     max_words = max(45, int(target * language["words_per_second"] * 1.15))
     style = STYLE_LABELS.get(opts.get("narration_style"), STYLE_LABELS["suspense"])
+    perspective_code = opts.get("narration_perspective") or "third_person"
+    if perspective_code not in PERSPECTIVE_LABELS:
+        perspective_code = "third_person"
+    perspective = PERSPECTIVE_LABELS[perspective_code]
     prompt = PROMPT_TEMPLATE.format(
         target_seconds=int(target),
         style=style,
+        perspective_name=perspective["name"],
+        perspective_rule=perspective["rule"],
         language_name=language["name"],
         language_code=language["locale"],
         line_rule=language["line_rule"],
@@ -196,14 +231,18 @@ def run(job: dict, jdir: Path) -> None:
         if last_problems:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
         try:
+            jobstore.add_usage(job, "aliyun_llm_requests", 1)
+            jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
             plan = _call_llm(attempt_prompt)
         except (json.JSONDecodeError, KeyError) as exc:
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
-        last_problems = _validate(plan, job["media"], target)
+        last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code)
         if not last_problems:
             plan["language"] = language["locale"]
             plan["language_name"] = language["name"]
+            plan["perspective"] = perspective_code
+            plan["perspective_name"] = perspective["name"]
             out = jdir / "work" / "narration_script.json"
             out.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
             job["artifacts"]["narration_script"] = "work/narration_script.json"

@@ -1,6 +1,8 @@
-"""Generate narration audio with ElevenLabs and concatenate a full narration track."""
+"""Generate narration audio and concatenate a full narration track."""
 import json
 import textwrap
+import tempfile
+import time
 from pathlib import Path
 
 import requests
@@ -10,8 +12,7 @@ from ..config import settings
 
 
 VOICE_PRESETS = {
-    # First v2.2 pass: expose language-specific presets while reusing stable
-    # multilingual voices. Dedicated locale voices can replace these IDs later.
+    # ElevenLabs fallback presets.
     "english_female": "21m00Tcm4TlvDq8ikWAM",
     "english_male": "pNInz6obpgDQGcFmaJgB",
     "en_female": "21m00Tcm4TlvDq8ikWAM",
@@ -24,8 +25,26 @@ VOICE_PRESETS = {
     "ko_male": "pNInz6obpgDQGcFmaJgB",
     "fr_female": "21m00Tcm4TlvDq8ikWAM",
     "fr_male": "pNInz6obpgDQGcFmaJgB",
-    "th_female": "21m00Tcm4TlvDq8ikWAM",
-    "th_male": "pNInz6obpgDQGcFmaJgB",
+    # Qwen3-TTS Flash voice presets shown in the 8001 test UI.
+    "qwen_jennifer": "Jennifer",
+    "qwen_aiden": "Aiden",
+    "qwen_neil": "Neil",
+    "qwen_elias": "Elias",
+    "qwen_ryan": "Ryan",
+    "qwen_katerina": "Katerina",
+    "qwen_chelsie": "Chelsie",
+    "qwen_dylan": "Dylan",
+    "qwen_jada": "Jada",
+    "qwen_sunny": "Sunny",
+    "qwen_ethan": "Ethan",
+    "qwen_serena": "Serena",
+    "qwen_maia": "Maia",
+    "qwen_bellona": "Bellona",
+    "qwen_eldric": "Eldric Sage",
+    # Legacy selections are not shown in the UI. Keep them unmapped so stale
+    # cached forms fail clearly instead of silently switching voices.
+    "qwen_andre": "Andre",
+    "qwen_cherry": "Cherry",
 }
 
 
@@ -42,7 +61,63 @@ def _headers() -> dict:
     }
 
 
-def _synthesize(text: str, voice_id: str, out: Path) -> None:
+LANGUAGE_TYPES = {
+    "en-US": "English",
+    "es-ES": "Spanish",
+    "ja-JP": "Japanese",
+    "ko-KR": "Korean",
+    "fr-FR": "French",
+    "pt-PT": "Portuguese",
+    "ru-RU": "Russian",
+    "de-DE": "German",
+    "zh-CN": "Chinese",
+}
+
+QWEN3_TTS_SUPPORTED = {"Chinese", "English", "German", "Portuguese", "Spanish", "Japanese", "Korean", "French", "Russian"}
+ALIYUN_TTS_TIMEOUT = 240
+ALIYUN_TTS_RETRIES = 2
+
+STYLE_INSTRUCTIONS = {
+    "suspense": "Maintain a controlled suspenseful tone, with clear narration and restrained tension.",
+    "revenge": "Use a crisp, confident short-drama recap tone with momentum, but avoid exaggerated acting.",
+    "romance": "Use a warm, emotional narrator tone, expressive but not overly dramatic.",
+    "fast": "Use a clear, energetic short-video recap pace while keeping pronunciation smooth and natural.",
+}
+
+PERSPECTIVE_INSTRUCTIONS = {
+    "third_person": "Read as an outside narrator. Keep the delivery formal, stable, and documentary-like.",
+    "first_person": "Read as the heroine or protagonist telling her own story. Keep emotion controlled and coherent.",
+}
+
+LANGUAGE_INSTRUCTIONS = {
+    "English": "Use natural American English pacing. Avoid odd pauses between words. Do not overperform.",
+    "Spanish": "Use clear neutral Spanish pacing and smooth sentence flow.",
+    "Japanese": "Use a stable narration style with natural Japanese phrasing and moderate pace.",
+    "Korean": "Use a stable narration style with natural Korean phrasing and moderate pace.",
+    "French": "Use clear neutral French pacing and smooth sentence flow.",
+    "Portuguese": "Use clear neutral Portuguese pacing and smooth sentence flow.",
+    "Russian": "Use clear neutral Russian pacing and smooth sentence flow.",
+    "German": "Use clear neutral German pacing and smooth sentence flow.",
+    "Chinese": "使用清晰稳定的短剧解说旁白风格，语速适中，情绪克制。",
+}
+
+
+def _qwen_instruction(job: dict, language_type: str) -> str:
+    opts = job.get("options") or {}
+    style = str(opts.get("narration_style") or "suspense")
+    perspective = str(opts.get("narration_perspective") or "third_person")
+    parts = [
+        "Read in a polished short-drama narrator style.",
+        "Prioritize clarity, smooth rhythm, and professional narration over casual conversational acting.",
+        LANGUAGE_INSTRUCTIONS.get(language_type, "Use clear neutral narration with smooth sentence flow."),
+        STYLE_INSTRUCTIONS.get(style, STYLE_INSTRUCTIONS["suspense"]),
+        PERSPECTIVE_INSTRUCTIONS.get(perspective, PERSPECTIVE_INSTRUCTIONS["third_person"]),
+        "Keep pauses short and natural. Avoid unnatural word-by-word spacing.",
+    ]
+    return " ".join(parts)
+
+
+def _synthesize_elevenlabs(text: str, voice_id: str, out: Path) -> dict:
     resp = requests.post(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
         headers=_headers(),
@@ -65,6 +140,98 @@ def _synthesize(text: str, voice_id: str, out: Path) -> None:
             detail = resp.text[:500]
         raise RuntimeError(f"ElevenLabs API {resp.status_code}: {detail}")
     out.write_bytes(resp.content)
+    return {
+        "provider": "elevenlabs",
+        "model": settings.tts.model or "eleven_multilingual_v2",
+        "voice": voice_id,
+        "characters": len(text),
+    }
+
+
+def _dashscope_key() -> str:
+    return settings.dashscope_api_key or settings.llm.api_key or settings.tts.api_key
+
+
+def _synthesize_aliyun_qwen(text: str, language: str, voice: str, out: Path, job: dict) -> dict:
+    api_key = _dashscope_key()
+    if not api_key:
+        raise RuntimeError("缺少阿里云百炼 API Key，无法测试阿里 TTS")
+    language_type = LANGUAGE_TYPES.get(language, "English")
+    if language_type not in QWEN3_TTS_SUPPORTED:
+        raise RuntimeError(f"{settings.tts.aliyun_model} 暂不支持 {language_type} 系统音色")
+
+    model = "qwen3-tts-flash"
+    qwen_input = {
+        "text": text,
+        "voice": voice or settings.tts.aliyun_voice or "Neil",
+        "language_type": language_type,
+    }
+
+    last_exc: Exception | None = None
+    resp = None
+    for attempt in range(ALIYUN_TTS_RETRIES + 1):
+        try:
+            resp = requests.post(
+                "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={"model": model, "input": qwen_input},
+                timeout=ALIYUN_TTS_TIMEOUT,
+            )
+            break
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_exc = exc
+            if attempt >= ALIYUN_TTS_RETRIES:
+                raise RuntimeError(
+                    f"Aliyun TTS 请求超时/连接失败,已重试 {attempt + 1} 次: {exc}"
+                ) from exc
+            time.sleep(1.5 * (attempt + 1))
+    if resp is None:
+        raise RuntimeError(f"Aliyun TTS 请求失败: {last_exc}")
+    if resp.status_code >= 400:
+        try:
+            detail = json.dumps(resp.json(), ensure_ascii=False)[:500]
+        except ValueError:
+            detail = resp.text[:500]
+        raise RuntimeError(f"Aliyun TTS API {resp.status_code}: {detail}")
+    data = resp.json()
+    audio_url = (((data.get("output") or {}).get("audio") or {}).get("url") or "").strip()
+    if not audio_url:
+        raise RuntimeError(f"Aliyun TTS 未返回音频 URL: {json.dumps(data, ensure_ascii=False)[:500]}")
+
+    wav_resp = requests.get(audio_url, timeout=ALIYUN_TTS_TIMEOUT)
+    if wav_resp.status_code >= 400:
+        raise RuntimeError(f"Aliyun TTS 音频下载失败: HTTP {wav_resp.status_code}")
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp.write(wav_resp.content)
+        tmp_path = Path(tmp.name)
+    try:
+        ffmpeg_util.run(
+            ["-i", str(tmp_path), "-vn", "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", str(out)],
+            desc="阿里 TTS 音频转码",
+        )
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    usage = data.get("usage") or {}
+    return {
+        "provider": "aliyun",
+        "model": model,
+        "voice": voice or settings.tts.aliyun_voice or "Neil",
+        "language_type": language_type,
+        "characters": usage.get("characters", len(text)),
+        "request_id": data.get("request_id", ""),
+    }
+
+
+def _synthesize(text: str, language: str, voice_id: str, out: Path, job: dict) -> dict:
+    return _synthesize_aliyun_qwen(text, language, voice_id, out, job)
 
 
 def _concat_audio(files: list[Path], out: Path) -> None:
@@ -85,7 +252,7 @@ def _srt_time(seconds: float) -> str:
 
 
 def _wrap_subtitle(text: str, language: str) -> str:
-    if language in {"ja-JP", "ko-KR", "th-TH"}:
+    if language in {"ja-JP", "ko-KR", "zh-CN"}:
         return "\n".join(textwrap.wrap(text, width=18, break_long_words=True))
     return "\n".join(textwrap.wrap(text, width=42, break_long_words=True))
 
@@ -106,10 +273,9 @@ def _write_srt(lines: list[dict], out: Path, language: str) -> None:
 
 
 def run(job: dict, jdir: Path) -> None:
-    if settings.tts.provider.lower() != "elevenlabs":
-        raise RuntimeError("当前仅支持 ElevenLabs 配音")
-    if not settings.tts.api_key:
-        raise RuntimeError("缺少 ElevenLabs API Key,请在 config.toml [tts] 中配置 api_key")
+    provider = "aliyun"
+    if not _dashscope_key():
+        raise RuntimeError("缺少阿里云百炼 API Key，无法测试阿里 TTS")
 
     plan_path = job["artifacts"].get("narration_script")
     if not plan_path:
@@ -128,6 +294,7 @@ def run(job: dict, jdir: Path) -> None:
     target = float(job["options"].get("target_duration") or 30)
     hard_max = target * 1.15
     actual_total = 0.0
+    tts_meta = []
     for i, line in enumerate(lines):
         text = str(line.get("text") or "").strip()
         if not text:
@@ -136,7 +303,7 @@ def run(job: dict, jdir: Path) -> None:
         job["stages"]["tts"]["message"] = f"生成对应语言配音 {i + 1}/{total}"
         job["stages"]["tts"]["progress"] = int(i / max(total, 1) * 100)
         jobstore.save(job)
-        _synthesize(text, voice_id, out)
+        meta = _synthesize(text, language, voice_id, out, job)
         info = ffmpeg_util.probe(out)
         duration = round(float(info["duration"]), 3)
         if audio_files and actual_total + duration > hard_max:
@@ -147,8 +314,11 @@ def run(job: dict, jdir: Path) -> None:
             job["stages"]["tts"]["message"] = f"首句配音超过上限,已按 {hard_max:.1f}s 裁切"
         line["audio"] = f"work/{out.name}"
         line["duration"] = duration
+        line["tts_provider"] = meta.get("provider", provider)
+        line["tts_model"] = meta.get("model", "")
         audio_files.append(out)
         kept_lines.append(line)
+        tts_meta.append(meta)
         actual_total += duration
 
     if not audio_files:
@@ -166,6 +336,20 @@ def run(job: dict, jdir: Path) -> None:
     plan["max_duration"] = round(hard_max, 3)
     plan["voice"] = job["options"].get("narrator_voice") or settings.tts.default_voice
     plan["voice_preset"] = plan["voice"]
+    actual_providers = sorted({str(item.get("provider") or "") for item in tts_meta if item.get("provider")})
+    actual_models = sorted({str(item.get("model") or "") for item in tts_meta if item.get("model")})
+    plan["tts_provider"] = "+".join(actual_providers) or settings.tts.provider
+    plan["tts_model"] = "+".join(actual_models) or (
+        settings.tts.aliyun_model
+    )
+    plan["tts_config_provider"] = settings.tts.provider
+    plan["tts_config_model"] = settings.tts.aliyun_model
+    plan["tts_requests"] = len(tts_meta)
+    plan["tts_characters"] = sum(int(item.get("characters") or 0) for item in tts_meta)
+    plan["tts_meta"] = tts_meta
+    jobstore.add_usage(job, "aliyun_tts_requests", plan["tts_requests"])
+    jobstore.add_usage(job, "aliyun_tts_characters", plan["tts_characters"])
+    jobstore.add_usage(job, "aliyun_tts_audio_seconds", plan["audio_duration"])
     out_json = work / "narration_tts.json"
     out_json.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 

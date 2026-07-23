@@ -235,6 +235,8 @@ def run(job: dict, jdir: Path) -> None:
             attempt_prompt += ("\n\n注意:你上一次的输出存在以下问题,必须修正:\n- "
                                + "\n- ".join(last_problems[:5]))
         try:
+            jobstore.add_usage(job, "aliyun_llm_requests", 1)
+            jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
             plot = _call_llm(attempt_prompt)
         except (json.JSONDecodeError, KeyError) as exc:
             last_problems = [f"返回内容不是有效 JSON: {exc}"]

@@ -26,6 +26,8 @@ RUN pip install --no-cache-dir --upgrade pip \
         "uvicorn[standard]>=0.30" \
         "python-multipart>=0.0.9" \
         "requests>=2.32" \
+        "oss2>=2.19" \
+        "alibabacloud-ice20201109>=6.20" \
         "numpy>=1.26" \
         "soundfile>=0.12" \
         "librosa>=0.10"

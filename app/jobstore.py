@@ -39,6 +39,13 @@ STAGE_LABELS = {
 INTERRUPTED_MESSAGE = "服务重启导致任务中断，请重新提交任务"
 
 
+def _stage_labels_for_options(options: dict) -> dict:
+    labels = dict(STAGE_LABELS)
+    if options.get("mode") == "narration":
+        labels["plot_analysis"] = "剧情理解分析"
+    return labels
+
+
 def job_dir(job_id: str) -> Path:
     return settings.jobs_root / job_id
 
@@ -48,23 +55,38 @@ def _job_file(job_id: str) -> Path:
 
 
 def create_job(options: dict) -> dict:
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
     job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     jdir = job_dir(job_id)
     for sub in ("input", "work", "output"):
         (jdir / sub).mkdir(parents=True, exist_ok=True)
+    labels = _stage_labels_for_options(options)
     job = {
         "id": job_id,
-        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "created_at": now,
+        "started_at": "",
+        "finished_at": "",
+        "duration_seconds": 0,
         "status": "queued",  # queued / running / done / failed
         "error": "",
+        "user_error": "",
         "options": options,
         "stages": {
-            name: {"label": STAGE_LABELS[name], "status": "pending", "message": "", "progress": 0}
+            name: {
+                "label": labels[name],
+                "status": "pending",
+                "message": "",
+                "progress": 0,
+                "started_at": "",
+                "finished_at": "",
+                "duration_seconds": 0,
+            }
             for name in STAGE_ORDER
         },
         "inputs": {"videos": [], "bgm": ""},
         "media": [],       # probe 结果
         "artifacts": {},   # 相对 job 目录的产物路径
+        "usage": {},
     }
     save(job)
     return job
@@ -99,6 +121,8 @@ def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
                 jobs.append({
                     "id": job["id"], "created_at": job["created_at"],
                     "status": job["status"], "error": job.get("error", ""),
+                    "user_error": job.get("user_error", ""),
+                    "duration_seconds": job.get("duration_seconds", 0),
                 })
             except (json.JSONDecodeError, KeyError):
                 continue
@@ -125,6 +149,9 @@ def list_admin_jobs(owner_map: dict[str, dict] | None = None) -> list[dict]:
             "created_at": job.get("created_at", ""),
             "status": job.get("status", ""),
             "error": job.get("error", ""),
+            "user_error": job.get("user_error", ""),
+            "duration_seconds": job.get("duration_seconds", 0),
+            "usage": job.get("usage", {}),
             "mode": options.get("mode", ""),
             "target_duration": options.get("target_duration", ""),
             "orientation": options.get("orientation", ""),
@@ -159,10 +186,13 @@ def mark_interrupted_jobs() -> int:
             continue
         job["status"] = "failed"
         job["error"] = INTERRUPTED_MESSAGE
+        job["user_error"] = INTERRUPTED_MESSAGE
+        job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         for stage in job.get("stages", {}).values():
             if stage.get("status") == "running":
                 stage["status"] = "failed"
                 stage["message"] = INTERRUPTED_MESSAGE
+                stage["finished_at"] = job["finished_at"]
         save(job)
         count += 1
     return count
@@ -170,10 +200,41 @@ def mark_interrupted_jobs() -> int:
 
 def set_stage(job: dict, stage: str, status: str, message: str = "", progress: int | None = None) -> None:
     entry = job["stages"][stage]
+    now_ts = time.time()
+    now_text = time.strftime("%Y-%m-%d %H:%M:%S")
     entry["status"] = status
     entry["message"] = message
+    if status == "running" and not entry.get("started_at"):
+        entry["started_at"] = now_text
+        entry["_started_ts"] = now_ts
+    if status in {"done", "failed", "skipped"}:
+        entry["finished_at"] = now_text
+        started_ts = entry.get("_started_ts")
+        if started_ts:
+            entry["duration_seconds"] = round(max(0.0, now_ts - float(started_ts)), 2)
+        elif status == "skipped":
+            entry["duration_seconds"] = 0
     if progress is not None:
         entry["progress"] = progress
     if status == "done":
         entry["progress"] = 100
+    save(job)
+
+
+def finish_job(job: dict, status: str = "done") -> None:
+    job["status"] = status
+    job["finished_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    started_at = job.get("started_at")
+    if started_at:
+        try:
+            start = time.mktime(time.strptime(started_at, "%Y-%m-%d %H:%M:%S"))
+            job["duration_seconds"] = round(max(0.0, time.time() - start), 2)
+        except ValueError:
+            pass
+    save(job)
+
+
+def add_usage(job: dict, key: str, amount: float | int) -> None:
+    usage = job.setdefault("usage", {})
+    usage[key] = round(float(usage.get(key, 0)) + float(amount), 3)
     save(job)

@@ -13,7 +13,9 @@ max_tokens = 8192
 timeout = 180
 
 [tts]
-provider = "elevenlabs"
+provider = "aliyun"
 api_key = ""
 model = "eleven_multilingual_v2"
-default_voice = "english_female"
+default_voice = "qwen_jennifer"
+aliyun_model = "qwen3-tts-flash"
+aliyun_voice = "Jennifer"
