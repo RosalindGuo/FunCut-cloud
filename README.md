@@ -7,8 +7,8 @@
 ## 安装与体验(第一次拿到这个项目)
 
 1. 解压后双击 **`setup.bat`**,等它自动装好环境(首次约 2-5 分钟,需联网)
-2. 打开 `config.toml`,填入 API Key(找项目负责人要,三处:`dashscope_api_key`、
-   `replicate_api_token`、`[llm] api_key`)
+2. 打开 `config.toml`,填入 API Key(找项目负责人要:`dashscope_api_key`、
+   `[llm] api_key`、`[aliyun_ims]` 人声分离参数)
 3. 双击桌面上的 **clipflow** 快捷方式,浏览器会自动打开工作台
 
 体验须知:剧情混剪需要几分钟(字幕识别+AI 分析+渲染);成品时长为目标时长的
@@ -22,7 +22,7 @@ uv run uvicorn app.main:app --port 8000   # 启动
 # 浏览器打开 http://localhost:8000
 ```
 
-配置在 `config.toml`:ffmpeg 路径、阿里云百炼 API Key(字幕识别用,留空则跳过该阶段)。
+配置在 `config.toml`:ffmpeg 路径、阿里云百炼 API Key、阿里云 IMS/OSS 人声分离参数。
 
 > ⚠️ 本机(无独显)必须使用 libx264 软件编码,已在代码中写死。
 > 不要改用 h264_qsv —— Intel 核显驱动会挂起(LiveKernelEvent 141)导致进程崩溃。
@@ -46,4 +46,4 @@ uv run uvicorn app.main:app --port 8000   # 启动
   字幕遮罩(boxblur)、卡点剪辑、渲染导出
 - **v1.0.x**: 保留原声选项、响度归一化(loudnorm)、单步重试、任务删除
 - **v1.1**: LLM 功能脚本/解说稿生成(接阿里百炼 qwen)、TTS 配音、解说稿与画面对应剪辑
-- **v1.2+**: Demucs 人声分离、视觉 LLM 高光打分、Vue 前端
+- **v1.2+**: 阿里云 IMS 人声分离、视觉 LLM 高光打分、Vue 前端

@@ -1,7 +1,6 @@
 [app]
 ffmpeg_path = ""
 dashscope_api_key = ""
-replicate_api_token = ""
 storage_dir = "storage"
 port = 8000
 
@@ -19,3 +18,9 @@ model = "eleven_multilingual_v2"
 default_voice = "qwen_jennifer"
 aliyun_model = "qwen3-tts-flash"
 aliyun_voice = "Jennifer"
+
+[aliyun_ims]
+access_key_id = ""
+access_key_secret = ""
+oss_bucket = ""
+region = "cn-beijing"

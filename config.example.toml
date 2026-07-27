@@ -7,9 +7,6 @@ ffmpeg_path = ""
 # 获取: https://bailian.console.aliyun.com/?tab=model#/api-key(或找项目负责人要)
 dashscope_api_key = ""
 
-# 旧版 Replicate Token 字段保留兼容；当前 8001/云端版本人声分离默认走阿里云 IMS
-replicate_api_token = ""
-
 # 任务数据存储目录(相对项目根)
 storage_dir = "storage"
 

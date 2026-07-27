@@ -38,7 +38,6 @@ class AliyunIMSSettings:
 class Settings:
     ffmpeg_path: str = ""
     dashscope_api_key: str = ""
-    replicate_api_token: str = ""
     storage_dir: str = "storage"
     port: int = 8000
     llm: LLMSettings = field(default_factory=LLMSettings)
@@ -70,7 +69,6 @@ def _load() -> Settings:
     return Settings(
         ffmpeg_path=str(env.get("FFMPEG_PATH", app.get("ffmpeg_path", ""))).strip(),
         dashscope_api_key=str(env.get("DASHSCOPE_API_KEY", app.get("dashscope_api_key", ""))).strip(),
-        replicate_api_token=str(env.get("REPLICATE_API_TOKEN", app.get("replicate_api_token", ""))).strip(),
         storage_dir=str(env.get("STORAGE_DIR", app.get("storage_dir", "storage"))),
         port=int(env.get("PORT", app.get("port", 8000))),
         llm=LLMSettings(
