@@ -113,7 +113,13 @@ def _run_demucs(audio_url: str) -> str:
 
 
 def _aliyun_env(name: str) -> str:
-    value = os.environ.get(name, "").strip()
+    config_values = {
+        "ALIYUN_ACCESS_KEY_ID": settings.aliyun_ims.access_key_id,
+        "ALIYUN_ACCESS_KEY_SECRET": settings.aliyun_ims.access_key_secret,
+        "ALIYUN_OSS_BUCKET": settings.aliyun_ims.oss_bucket,
+        "ALIYUN_REGION": settings.aliyun_ims.region,
+    }
+    value = (os.environ.get(name) or config_values.get(name, "")).strip()
     if not value:
         raise RuntimeError(f"未配置阿里云 IMS 人声分离参数: {name}")
     return value

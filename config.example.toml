@@ -35,6 +35,10 @@ aliyun_model = "qwen3-tts-flash"
 aliyun_voice = "Jennifer"
 
 [aliyun_ims]
-# 当前代码通过环境变量读取 IMS/OSS 参数:
-# ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET / ALIYUN_OSS_BUCKET / ALIYUN_REGION
+# 当前代码支持环境变量或本段配置读取 IMS/OSS 参数:
+# 环境变量: ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET / ALIYUN_OSS_BUCKET / ALIYUN_REGION
 # 用于 MusicDemix 人声伴奏分离。正式上线建议使用公司 RAM 子账号。
+access_key_id = ""
+access_key_secret = ""
+oss_bucket = ""
+region = "cn-beijing"

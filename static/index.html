@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Clipflow 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=27">
+  <link rel="stylesheet" href="/static/style.css?v=34">
 </head>
 <body>
   <header class="app-header">
@@ -34,35 +34,49 @@
       </div>
 
       <form id="job-form">
-        <section class="form-section">
+        <section class="form-section mode-select-section">
           <div class="section-label">创作模式</div>
           <div id="mode-switch">
-            <label class="mode-option">
+            <label class="mode-option mode-plot">
               <input type="radio" name="mode" value="plot" checked>
               <span>
                 <strong>🎬 高光剧情混剪</strong>
-                <small>AI 理解剧情，钩子开头 + 连贯剧情</small>
+                <em>5积分/条</em>
               </span>
             </label>
-            <label class="mode-option">
+            <label class="mode-option mode-narration">
               <input type="radio" name="mode" value="narration">
               <span>
                 <strong>🎙️ 短剧解说</strong>
-                <small>解说文案 + 配音生成 + 自动剪辑</small>
+                <em>10积分/分钟</em>
               </span>
             </label>
-            <label class="mode-option">
+            <label class="mode-option mode-beat">
               <input type="radio" name="mode" value="beat">
               <span>
                 <strong>🥁 卡点混剪</strong>
-                <small>画面切换对齐 BGM 节拍</small>
+                <em>3积分/条</em>
               </span>
             </label>
           </div>
           <p class="hint" id="plot-hint">剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。</p>
         </section>
 
-        <section class="form-section">
+        <section class="mode-connector" id="mode-connector">
+          <div class="connector-line"></div>
+          <div class="mode-summary">
+            <span id="mode-summary-kicker">当前模式</span>
+            <strong id="mode-summary-title">高光剧情混剪</strong>
+            <small id="mode-summary-copy">自动识别剧情冲突、反转和高潮片段，生成更适合短剧二创的成片。</small>
+          </div>
+          <div class="mode-summary-tags" id="mode-summary-tags">
+            <span>剧情理解</span>
+            <span>高光片段</span>
+            <span>默认去重</span>
+          </div>
+        </section>
+
+        <section class="form-section mode-config-section">
           <div class="section-label">基础配置</div>
           <div class="file-grid">
             <label>视频素材（可多选）
@@ -173,12 +187,11 @@
         <details class="form-section collapsible" open>
           <summary>
             <span>高级设置</span>
-            <small>人声、字幕识别与字幕遮盖</small>
           </summary>
           <div class="advanced-body">
             <div class="option-line">
               <label class="check"><input type="checkbox" name="keep_vocals"> 保留人声对白（云端分离，较慢）</label>
-              <label class="check" id="asr-row"><input type="checkbox" name="enable_asr"> 字幕识别（fun-asr）</label>
+              <label class="check" id="asr-row"><input type="checkbox" name="enable_asr"> 剧情识别</label>
               <label class="check"><input type="checkbox" name="mask_enabled" id="mask-toggle"> 遮盖原字幕</label>
             </div>
             <div id="mask-params" style="display:none">
@@ -208,7 +221,6 @@
         <details class="form-section collapsible dedupe-section" open>
           <summary>
             <span>去重处理</span>
-            <small>抽帧、调色、叠加素材与文本</small>
           </summary>
           <div class="advanced-body">
             <label class="check strong-check"><input type="checkbox" name="dedupe_enabled" id="dedupe-toggle"> 开启去重处理</label>
@@ -279,8 +291,16 @@
                 </div>
 
                 <div class="sub-panel preview-panel">
-                  <h3>去重预览</h3>
-                  <p class="hint">拖动素材框或文本即可调整位置；时间点滑块用于检查不同画面。</p>
+                  <div class="preview-head">
+                    <div>
+                      <h3>去重预览</h3>
+                      <p class="hint">拖动素材框或文本即可调整位置；时间点滑块用于检查不同画面。</p>
+                    </div>
+                    <div class="preview-meta">
+                      <span id="dedupe-overlay-meta">素材层 未开启</span>
+                      <span id="dedupe-text-meta">文本层 未开启</span>
+                    </div>
+                  </div>
                   <div id="dedupe-stage">
                     <video id="dedupe-video" muted playsinline preload="auto"></video>
                     <div id="dedupe-overlay-box">
@@ -319,6 +339,7 @@
             <p id="job-id" class="mono"></p>
           </div>
         </div>
+        <div id="job-summary" class="job-summary" style="display:none"></div>
         <ul id="stage-list"></ul>
         <div id="result-area"></div>
       </section>
@@ -399,6 +420,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>

@@ -123,6 +123,8 @@ def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
                     "status": job["status"], "error": job.get("error", ""),
                     "user_error": job.get("user_error", ""),
                     "duration_seconds": job.get("duration_seconds", 0),
+                    "options": job.get("options", {}),
+                    "billing": job.get("billing", {}),
                 })
             except (json.JSONDecodeError, KeyError):
                 continue

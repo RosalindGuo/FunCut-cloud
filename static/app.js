@@ -232,6 +232,24 @@ const QWEN_VOICE_OPTIONS = [
   ["qwen_elias", "英文女声·叙事感"],
 ];
 
+const MODE_COPY = {
+  plot: {
+    title: "高光剧情混剪",
+    copy: "自动识别剧情冲突、反转和高潮片段，生成更适合短剧二创的成片。",
+    tags: ["剧情理解", "高光片段", "可选去重", "人声分离"],
+  },
+  narration: {
+    title: "短剧解说",
+    copy: "生成解说文案、配音和解说字幕，并按每句配音时长匹配画面片段。",
+    tags: ["剧情理解分析", "解说文案", "配音生成", "字幕嵌入"],
+  },
+  beat: {
+    title: "卡点混剪",
+    copy: "识别音乐节拍并自动匹配画面切点，适合快速生成节奏型混剪。",
+    tags: ["节拍分析", "自动卡点", "可选去重", "多素材混剪"],
+  },
+};
+
 function currentMode() {
   return document.querySelector('input[name="mode"]:checked').value;
 }
@@ -287,6 +305,11 @@ function applyMode() {
   const mode = currentMode();
   const plot = mode === "plot";
   const narration = mode === "narration";
+  const modeCopy = MODE_COPY[mode] || MODE_COPY.plot;
+  $("#create-card").dataset.mode = mode;
+  $("#mode-summary-title").textContent = modeCopy.title;
+  $("#mode-summary-copy").textContent = modeCopy.copy;
+  $("#mode-summary-tags").innerHTML = modeCopy.tags.map((tag) => `<span>${tag}</span>`).join("");
   $("#bgm-label").textContent = plot ? "背景配乐（可选，不卡点）" : "背景音乐（卡点依据，可选）";
   $("#outro-row").style.display = plot ? "" : "none";
   $("#asr-row").style.display = (plot || narration) ? "none" : "";
@@ -443,6 +466,7 @@ function syncDedupeBoxToState() {
   form.overlay_w.value = dedupeState.w.toFixed(1);
   form.overlay_h.value = dedupeState.h.toFixed(1);
   dedupeBox.style.opacity = form.overlay_opacity.value || "0.65";
+  updateDedupeMeta();
 }
 
 function syncDedupeStateFromInputs() {
@@ -461,6 +485,7 @@ function syncDedupeTextPreview() {
   const enabled = form.text_overlay_enabled.checked || !!text;
   if (!enabled || !text) {
     dedupeTextPreview.style.display = "none";
+    updateDedupeMeta();
     return;
   }
   const stageWidth = dedupeStage?.clientWidth || 360;
@@ -481,6 +506,26 @@ function syncDedupeTextPreview() {
   dedupeTextPreview.style.transform = "none";
   form.text_overlay_x.value = dedupeTextState.x.toFixed(1);
   form.text_overlay_y.value = dedupeTextState.y.toFixed(1);
+  updateDedupeMeta();
+}
+
+function updateDedupeMeta() {
+  const form = $("#job-form");
+  const overlayMeta = $("#dedupe-overlay-meta");
+  const textMeta = $("#dedupe-text-meta");
+  if (overlayMeta && form?.overlay_enabled) {
+    const on = form.overlay_enabled.checked;
+    overlayMeta.textContent = on
+      ? `素材层 X${form.overlay_x.value}% / Y${form.overlay_y.value}% / 不透明度${Math.round((+form.overlay_opacity.value || 0) * 100)}%`
+      : "素材层 未开启";
+  }
+  if (textMeta && form?.text_overlay_enabled) {
+    const text = form.text_overlay_content.value.trim();
+    const on = form.text_overlay_enabled.checked || !!text;
+    textMeta.textContent = on
+      ? `文本层 X${form.text_overlay_x.value}% / Y${form.text_overlay_y.value}% / 不透明度${Math.round((+form.text_overlay_opacity.value || 0) * 100)}%`
+      : "文本层 未开启";
+  }
 }
 
 function loadDedupePreview() {
@@ -521,8 +566,12 @@ function loadDedupePreview() {
 $("#dedupe-toggle").addEventListener("change", (e) => {
   $("#dedupe-params").style.display = e.target.checked ? "grid" : "none";
   if (e.target.checked) loadDedupePreview();
+  updateDedupeMeta();
 });
-$("#overlay-toggle").addEventListener("change", loadDedupePreview);
+$("#overlay-toggle").addEventListener("change", () => {
+  loadDedupePreview();
+  updateDedupeMeta();
+});
 document.querySelector("[name=dedupe_overlay]").addEventListener("change", loadDedupePreview);
 $("#dedupe-time").addEventListener("input", (e) => {
   if (dedupeVideo.duration) dedupeVideo.currentTime = dedupeVideo.duration * (e.target.value / 100);
@@ -534,6 +583,7 @@ for (const name of ["text_overlay_content", "text_overlay_size", "text_overlay_o
   document.querySelector(`[name=${name}]`).addEventListener("input", syncDedupeTextPreview);
 }
 document.querySelector("[name=text_overlay_enabled]").addEventListener("change", syncDedupeTextPreview);
+updateDedupeMeta();
 
 let dedupeTextDrag = null;
 dedupeTextPreview.addEventListener("pointerdown", (e) => {
@@ -661,6 +711,7 @@ function watchJob(id) {
   $("#progress-card").style.display = "";
   $("#job-id").textContent = id;
   $("#result-area").innerHTML = "";
+  $("#job-summary").style.display = "none";
   renderStages(null);
 
   evtSource = new EventSource(`/api/jobs/${id}/events`);
@@ -681,23 +732,46 @@ function watchJob(id) {
 function renderStages(job) {
   const ul = $("#stage-list");
   if (!job) {
+    $("#job-summary").style.display = "none";
     ul.innerHTML = '<li class="dim">等待任务数据...</li>';
     return;
   }
+  renderJobSummary(job);
   ul.innerHTML = "";
-  for (const name of visibleStageNames(job)) {
+  const names = visibleStageNames(job);
+  names.forEach((name, index) => {
     const st = job.stages[name];
-    if (!st) continue;
+    if (!st) return;
     const li = document.createElement("li");
+    li.className = `stage-item stage-${st.status}`;
     const pct = st.status === "running" && st.progress ? ` ${st.progress}%` : "";
     const elapsed = stageDurationText(st);
-    const badgeText = `${statusText(st.status)}${pct}${elapsed ? " · " + elapsed : ""}`;
-    li.innerHTML = `<span class="stage-dot ${st.status}"></span>
+    const badgeText = `${statusText(st.status)}${pct}`;
+    const progress = st.status === "running" && st.progress
+      ? `<i style="width:${Math.min(Math.max(+st.progress || 0, 0), 100)}%"></i>`
+      : "";
+    li.innerHTML = `<span class="stage-index">${index + 1}</span>
       <div class="stage-main"><strong>${escapeHtml(st.label || stageName(name))}</strong>
-      <small>${escapeHtml(st.message || "")}</small></div>
-      <span class="badge ${st.status}">${badgeText}</span>`;
+      <small>${escapeHtml(st.message || "等待系统处理")}</small>${progress ? `<div class="stage-progress">${progress}</div>` : ""}</div>
+      <div class="stage-side"><span class="badge ${st.status}">${badgeText}</span>${elapsed ? `<small>${elapsed}</small>` : ""}</div>`;
     ul.appendChild(li);
-  }
+  });
+}
+
+function renderJobSummary(job) {
+  const el = $("#job-summary");
+  const options = job.options || {};
+  const billing = job.billing || {};
+  const mode = options.mode || "beat";
+  const amount = billing.amount ? `${billing.amount}积分` : "未计费";
+  const duration = job.duration_seconds ? formatDuration(job.duration_seconds) : "处理中";
+  const target = options.target_duration ? `${options.target_duration}秒` : "-";
+  el.style.display = "grid";
+  el.innerHTML = `
+    <div><span>任务模式</span><strong>${escapeHtml(modeLabel(mode))}</strong></div>
+    <div><span>目标时长</span><strong>${escapeHtml(target)}</strong></div>
+    <div><span>积分</span><strong>${escapeHtml(amount)}</strong></div>
+    <div><span>耗时</span><strong>${escapeHtml(duration)}</strong></div>`;
 }
 
 function visibleStageNames(job) {
@@ -752,15 +826,38 @@ async function refreshJobList() {
     ul.innerHTML = jobs.length ? "" : '<li class="dim">暂无任务</li>';
     for (const j of jobs.slice(0, 20)) {
       const li = document.createElement("li");
+      const mode = j.options?.mode || j.mode || "beat";
+      const billing = j.billing?.amount ? `${j.billing.amount}积分` : "";
       const duration = j.duration_seconds ? ` · ${formatDuration(j.duration_seconds)}` : "";
-      li.innerHTML = `<div><span class="mono">${j.id}</span><small>${j.created_at || ""}</small></div>
-        <span class="badge ${j.status === "done" ? "done" : j.status === "failed" ? "failed" : "running"}">${statusText(j.status)}${duration}</span>`;
+      li.className = "job-row";
+      li.innerHTML = `<div class="job-info">
+          <div class="job-topline"><span class="job-mode">${escapeHtml(modeLabel(mode))}</span><span class="mono">${j.id}</span></div>
+          <small>${escapeHtml(j.created_at || "")}${billing ? " · " + escapeHtml(billing) : ""}${duration}</small>
+        </div>
+        <span class="badge ${statusClass(j.status)}">${statusText(j.status)}</span>`;
       li.onclick = () => watchJob(j.id);
       ul.appendChild(li);
     }
   } catch {
     ul.innerHTML = '<li class="dim">加载失败</li>';
   }
+}
+
+function modeLabel(mode) {
+  return {
+    plot: "高光剧情混剪",
+    narration: "短剧解说",
+    beat: "卡点混剪",
+  }[mode] || "剪辑任务";
+}
+
+function statusClass(status) {
+  return status === "done" ? "done" : status === "failed" ? "failed" : status === "queued" ? "queued" : "running";
+}
+
+function shortText(text, max = 60) {
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max)}...` : s;
 }
 
 function stageName(name) {

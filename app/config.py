@@ -27,6 +27,14 @@ class TTSSettings:
 
 
 @dataclass
+class AliyunIMSSettings:
+    access_key_id: str = ""
+    access_key_secret: str = ""
+    oss_bucket: str = ""
+    region: str = "cn-beijing"
+
+
+@dataclass
 class Settings:
     ffmpeg_path: str = ""
     dashscope_api_key: str = ""
@@ -35,6 +43,7 @@ class Settings:
     port: int = 8000
     llm: LLMSettings = field(default_factory=LLMSettings)
     tts: TTSSettings = field(default_factory=TTSSettings)
+    aliyun_ims: AliyunIMSSettings = field(default_factory=AliyunIMSSettings)
 
     @property
     def storage_root(self) -> Path:
@@ -56,6 +65,7 @@ def _load() -> Settings:
     app = data.get("app", {})
     llm = data.get("llm", {})
     tts = data.get("tts", {})
+    aliyun_ims = data.get("aliyun_ims", {})
     env = os.environ
     return Settings(
         ffmpeg_path=str(env.get("FFMPEG_PATH", app.get("ffmpeg_path", ""))).strip(),
@@ -77,6 +87,12 @@ def _load() -> Settings:
             default_voice=str(env.get("TTS_DEFAULT_VOICE", tts.get("default_voice", TTSSettings.default_voice))).strip(),
             aliyun_model=str(env.get("ALIYUN_TTS_MODEL", tts.get("aliyun_model", TTSSettings.aliyun_model))).strip(),
             aliyun_voice=str(env.get("ALIYUN_TTS_VOICE", tts.get("aliyun_voice", TTSSettings.aliyun_voice))).strip(),
+        ),
+        aliyun_ims=AliyunIMSSettings(
+            access_key_id=str(env.get("ALIYUN_ACCESS_KEY_ID", aliyun_ims.get("access_key_id", ""))).strip(),
+            access_key_secret=str(env.get("ALIYUN_ACCESS_KEY_SECRET", aliyun_ims.get("access_key_secret", ""))).strip(),
+            oss_bucket=str(env.get("ALIYUN_OSS_BUCKET", aliyun_ims.get("oss_bucket", ""))).strip(),
+            region=str(env.get("ALIYUN_REGION", aliyun_ims.get("region", AliyunIMSSettings.region))).strip(),
         ),
     )
 
