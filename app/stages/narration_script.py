@@ -183,6 +183,33 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
     return problems
 
 
+def _normalize_plan(plan: dict) -> tuple[dict, str]:
+    """Coerce LLM JSON scalar types before validation and rendering."""
+    fixed = dict(plan)
+    lines = fixed.get("lines")
+    if not isinstance(lines, list):
+        return fixed, ""
+    changed = False
+    normalized_lines = []
+    for line in lines:
+        if not isinstance(line, dict):
+            normalized_lines.append(line)
+            continue
+        normalized = dict(line)
+        try:
+            normalized["video"] = int(normalized["video"])
+            normalized["source_start"] = round(float(normalized["source_start"]), 3)
+            normalized["source_end"] = round(float(normalized["source_end"]), 3)
+        except (KeyError, TypeError, ValueError):
+            normalized_lines.append(line)
+            continue
+        if normalized != line:
+            changed = True
+        normalized_lines.append(normalized)
+    fixed["lines"] = normalized_lines
+    return fixed, "已自动修正 LLM 输出字段类型" if changed else ""
+
+
 def run(job: dict, jdir: Path) -> None:
     srt_map = job["artifacts"].get("subtitles") or {}
     parts = []
@@ -237,6 +264,7 @@ def run(job: dict, jdir: Path) -> None:
         except (json.JSONDecodeError, KeyError) as exc:
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
+        plan, normalize_note = _normalize_plan(plan)
         last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code)
         if not last_problems:
             plan["language"] = language["locale"]
@@ -246,6 +274,7 @@ def run(job: dict, jdir: Path) -> None:
             out = jdir / "work" / "narration_script.json"
             out.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
             job["artifacts"]["narration_script"] = "work/narration_script.json"
-            job["stages"]["narration_script"]["message"] = f"对应语言解说 {len(plan['lines'])} 句"
+            message = f"对应语言解说 {len(plan['lines'])} 句"
+            job["stages"]["narration_script"]["message"] = f"{message}；{normalize_note}" if normalize_note else message
             return
     raise RuntimeError("对应语言解说稿校验未通过: " + "; ".join(last_problems[:5]))

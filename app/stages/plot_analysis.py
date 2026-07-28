@@ -128,6 +128,48 @@ def _validate(plot: dict, media: list[dict], target: float) -> list[str]:
     return problems
 
 
+def _normalize_clip(clip: dict) -> dict:
+    fixed = dict(clip)
+    fixed["video"] = int(fixed["video"])
+    fixed["start"] = round(float(fixed["start"]), 3)
+    fixed["end"] = round(float(fixed["end"]), 3)
+    return fixed
+
+
+def _normalize_plot(plot: dict) -> tuple[dict, str]:
+    """Coerce LLM JSON scalar types before validation and rendering."""
+    fixed = dict(plot)
+    changed = False
+
+    hook = fixed.get("hook")
+    if isinstance(hook, dict):
+        try:
+            normalized = _normalize_clip(hook)
+            if normalized != hook:
+                changed = True
+            fixed["hook"] = normalized
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    segments = fixed.get("segments")
+    if isinstance(segments, list):
+        normalized_segments = []
+        for seg in segments:
+            if not isinstance(seg, dict):
+                normalized_segments.append(seg)
+                continue
+            try:
+                normalized = _normalize_clip(seg)
+                if normalized != seg:
+                    changed = True
+                normalized_segments.append(normalized)
+            except (KeyError, TypeError, ValueError):
+                normalized_segments.append(seg)
+        fixed["segments"] = normalized_segments
+
+    return fixed, "已自动修正 LLM 输出字段类型" if changed else ""
+
+
 def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, str]:
     """Trim LLM-selected plot segments to the target budget instead of failing."""
     segments = plot.get("segments")
@@ -158,6 +200,7 @@ def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, s
         if dur > remaining:
             if remaining >= MIN_SEG:
                 new_seg = dict(seg)
+                new_seg["video"] = vi
                 new_seg["start"] = round(start, 3)
                 new_seg["end"] = round(start + remaining, 3)
                 new_seg["reason"] = str(new_seg.get("reason") or "") + "（已按目标时长自动裁剪）"
@@ -168,6 +211,7 @@ def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, s
                 dropped += 1
             continue
         new_seg = dict(seg)
+        new_seg["video"] = vi
         new_seg["start"] = round(start, 3)
         new_seg["end"] = round(end, 3)
         fitted.append(new_seg)
@@ -199,6 +243,7 @@ def _fit_hook(plot: dict, media: list[dict]) -> tuple[dict, str]:
         return plot, ""
     fixed = dict(plot)
     fixed_hook = dict(hook)
+    fixed_hook["video"] = vi
     fixed_hook["start"] = round(start, 3)
     if end - start <= HOOK_MAX + 0.01:
         fixed_hook["end"] = round(end, 3)
@@ -242,9 +287,10 @@ def run(job: dict, jdir: Path) -> None:
             last_problems = [f"返回内容不是有效 JSON: {exc}"]
             continue
         fit_note = ""
+        plot, normalize_note = _normalize_plot(plot)
         plot, hook_note = _fit_hook(plot, job["media"])
         plot, fit_note = _fit_duration(plot, job["media"], target)
-        fit_note = "；".join(note for note in (hook_note, fit_note) if note)
+        fit_note = "；".join(note for note in (normalize_note, hook_note, fit_note) if note)
         last_problems = _validate(plot, job["media"], target)
         if not last_problems:
             out = jdir / "work" / "plot.json"
