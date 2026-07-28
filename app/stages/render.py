@@ -392,6 +392,21 @@ def run(job: dict, jdir: Path) -> None:
              *AAC, "-t", f"{duration:.3f}", str(final)],
             desc="解说响度优化导出",
         )
+    elif script.get("bgm") and with_audio and script.get("mode") == "plot":
+        # Plot/highlight mix: normalize dialogue and BGM separately, then duck
+        # BGM only when original dialogue/vocals are present.
+        mix = (
+            f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},asplit=2[va_mix][va_sc];"
+            f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+            "[ba][va_sc]sidechaincompress=threshold=0.035:ratio=5:attack=250:release=900:makeup=1[ducked];"
+            "[va_mix][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+        )
+        ffmpeg_util.run(
+            ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
+             "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
+             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+            desc="高光剧情响度优化混音导出",
+        )
     elif script.get("bgm") and with_audio:
         mix = (f"[0:a]volume={voice_vol}[va];"
                f"[1:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"

@@ -1,0 +1,120 @@
+{
+  "license_notes": {
+    "pixabay": "Pixabay Content License: 可用于商业和非商业项目，但不应单独转售/分发素材本身；用于 YouTube 时建议保存 Pixabay License Certificate，遇到 Content ID claim 可用于申诉。",
+    "mixkit": "Mixkit Stock Music Free License: 可用于 YouTube、社媒、网站、播客和线上广告等项目；通常无需署名，但需逐首确认 license 页面。"
+  },
+  "categories": [
+    {"id": "suspense", "name": "悬疑 / 紧张", "recommended_for": ["plot", "narration"]},
+    {"id": "revenge", "name": "复仇 / 爽感", "recommended_for": ["plot", "beat"]},
+    {"id": "romance", "name": "情感 / 虐恋", "recommended_for": ["narration", "plot"]},
+    {"id": "sweet", "name": "甜宠 / 轻松", "recommended_for": ["narration"]},
+    {"id": "beat", "name": "卡点 / 节奏", "recommended_for": ["beat"]},
+    {"id": "common", "name": "通用铺底", "recommended_for": ["plot", "narration", "beat"]}
+  ],
+  "tracks": [
+    {
+      "id": "mixkit-fright-night",
+      "title": "Fright Night",
+      "artist": "Michael Ramir C.",
+      "category": "suspense",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "Mixkit FAQ 标注可用于 YouTube；上线前仍建议保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "suspense/mixkit-fright-night.mp3",
+      "duration": "1:41"
+    },
+    {
+      "id": "mixkit-piano-horror",
+      "title": "Piano Horror",
+      "artist": "Francisco Alvear",
+      "category": "suspense",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "适合悬疑、反转、恐怖气氛；上线前保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "suspense/mixkit-piano-horror.mp3",
+      "duration": "1:53"
+    },
+    {
+      "id": "mixkit-epical-drums-01",
+      "title": "Epical Drums 01",
+      "artist": "Grigoriy Nuzhny",
+      "category": "revenge",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "适合复仇、动作、强冲突混剪；上线前保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "revenge/mixkit-epical-drums-01.mp3",
+      "duration": "1:46"
+    },
+    {
+      "id": "mixkit-sports-highlights",
+      "title": "Sports Highlights",
+      "artist": "Ahjay Stelino",
+      "category": "beat",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "节奏强，适合卡点混剪；上线前保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "beat/mixkit-sports-highlights.mp3",
+      "duration": "1:36"
+    },
+    {
+      "id": "mixkit-romantic",
+      "title": "Romantic",
+      "artist": "Francisco Alvear",
+      "category": "romance",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "适合情感、虐恋、婚礼类短剧；上线前保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "romance/mixkit-romantic.mp3",
+      "duration": "2:39"
+    },
+    {
+      "id": "mixkit-beautiful-dream",
+      "title": "Beautiful Dream",
+      "artist": "Diego Nava",
+      "category": "romance",
+      "source": "Mixkit",
+      "license": "Mixkit Stock Music Free License",
+      "attribution_required": false,
+      "youtube_note": "适合情绪铺底；上线前保留下载页和 license 截图。",
+      "source_url": "https://mixkit.co/free-stock-music/",
+      "file": "romance/mixkit-beautiful-dream.mp3",
+      "duration": "1:37"
+    },
+    {
+      "id": "pixabay-suspense-placeholder",
+      "title": "Pixabay 悬疑候选曲",
+      "artist": "待下载后填写",
+      "category": "suspense",
+      "source": "Pixabay",
+      "license": "Pixabay Content License",
+      "attribution_required": false,
+      "youtube_note": "Pixabay 可能出现 Content ID claim；下载时保存 License Certificate。",
+      "source_url": "https://pixabay.com/music/search/suspense/",
+      "file": "suspense/pixabay-suspense-placeholder.mp3",
+      "duration": ""
+    },
+    {
+      "id": "pixabay-romance-placeholder",
+      "title": "Pixabay 情感候选曲",
+      "artist": "待下载后填写",
+      "category": "romance",
+      "source": "Pixabay",
+      "license": "Pixabay Content License",
+      "attribution_required": false,
+      "youtube_note": "Pixabay 可能出现 Content ID claim；下载时保存 License Certificate。",
+      "source_url": "https://pixabay.com/music/search/romantic/",
+      "file": "romance/pixabay-romance-placeholder.mp3",
+      "duration": ""
+    }
+  ]
+}

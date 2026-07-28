@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Clipflow 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=34">
+  <title>FunCut 短剧二创AI剪辑工作台</title>
+  <link rel="stylesheet" href="/static/style.css?v=35">
 </head>
 <body>
   <header class="app-header">
     <div>
-      <h1>🎬 Clipflow</h1>
+      <h1>🎬 FunCut</h1>
       <p>短剧二创AI剪辑工作台 · v1.3.0</p>
     </div>
     <div class="header-actions">
@@ -78,16 +78,44 @@
 
         <section class="form-section mode-config-section">
           <div class="section-label">基础配置</div>
-          <div class="file-grid">
+          <div class="file-grid media-file-grid">
             <label>视频素材（可多选）
               <input type="file" name="videos" accept="video/*" multiple required>
-            </label>
-            <label><span id="bgm-label">背景配乐（可选，不卡点）</span>
-              <input type="file" name="bgm" accept="audio/*">
             </label>
             <label id="outro-row">片尾贴片（可选，追加到成品结尾）
               <input type="file" name="outro" accept="video/*">
             </label>
+          </div>
+          <div class="bgm-picker">
+            <div class="bgm-picker-head">
+              <div>
+                <span id="bgm-label">背景配乐（可选，不卡点）</span>
+                <small>可使用系统曲库，也可上传自己的 BGM。</small>
+              </div>
+              <div class="bgm-source-tabs">
+                <label><input type="radio" name="bgm_source_choice" value="library" checked> 系统 BGM</label>
+                <label><input type="radio" name="bgm_source_choice" value="upload"> 自己上传</label>
+                <label><input type="radio" name="bgm_source_choice" value="none"> 不使用</label>
+              </div>
+            </div>
+            <div id="bgm-library-panel" class="bgm-library-panel">
+              <div class="bgm-control-grid">
+                <label>情绪分类
+                  <select id="bgm-category"></select>
+                </label>
+                <label>曲目
+                  <select name="bgm_library_id" id="bgm-track"></select>
+                </label>
+              </div>
+              <div class="bgm-preview-row">
+                <button type="button" id="bgm-preview-btn">试听</button>
+                <audio id="bgm-audio" controls preload="none"></audio>
+              </div>
+              <p class="hint dim" id="bgm-license-note">第一版来源：Pixabay / Mixkit。正式使用前请保留下载页和授权记录。</p>
+            </div>
+            <div id="bgm-upload-panel" style="display:none">
+              <input type="file" name="bgm" accept="audio/*">
+            </div>
           </div>
           <div id="video-order-panel" class="video-order-panel" style="display:none">
             <div class="order-head">
@@ -420,6 +448,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=34"></script>
+  <script src="/static/app.js?v=35"></script>
 </body>
 </html>

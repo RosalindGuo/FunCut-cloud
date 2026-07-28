@@ -2,7 +2,7 @@
 
 两种模式:
 - beat(卡点混剪):BGM 节拍分窗 → 能量高光片段填充窗口
-- plot(高光剧情混剪):LLM 剧情理解结果 → 钩子(≤3s)在前 + 剧情段依序 + 可选片尾
+- plot(高光剧情混剪):LLM 剧情理解结果 → 钩子(≤3s)在前 + 剧情段依序
 
 脚本 JSON 的 segments 携带 ost(0=丢原声 1=保留原声)/ narration_text
 (预留解说)字段,渲染层只认这份 JSON,不感知模式。
@@ -29,6 +29,24 @@ CLOUD_ORIENTATIONS = {
 def _cloud_render_enabled() -> bool:
     profile = os.environ.get("CLIPFLOW_RENDER_PROFILE", "").strip().lower()
     return profile in {"railway", "cloud", "low_resource"} or bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+
+
+def _append_outro(job: dict, segments: list[dict]) -> None:
+    outro = job["inputs"].get("outro")
+    if not outro:
+        return
+    outro_info = job["artifacts"].get("outro_info") or {}
+    duration = float(outro_info.get("duration") or 0)
+    if duration <= 0:
+        return
+    segments.append({
+        "src": outro,
+        "start": 0.0,
+        "duration": round(duration, 3),
+        "ost": 1,
+        "narration_text": None,
+        "outro": True,
+    })
 
 
 def _beat_windows(beats: list[float], target_duration: float) -> list[float]:
@@ -138,20 +156,14 @@ def run(job: dict, jdir: Path) -> None:
     opts = job["options"]
     if opts.get("mode") == "narration":
         segments, narration_audio, narration_subtitles = _narration_segments(job, jdir)
+        _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="narration",
                   narration_audio=narration_audio,
                   narration_subtitles=narration_subtitles)
         return
     if opts.get("mode") == "plot":
         segments = _plot_segments(job, jdir)
-        outro = job["inputs"].get("outro")
-        if outro:
-            outro_info = job["artifacts"].get("outro_info") or {}
-            segments.append({
-                "src": outro, "start": 0.0,
-                "duration": round(float(outro_info.get("duration", 0)), 3),
-                "ost": 1, "narration_text": None, "outro": True,
-            })
+        _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="plot")
         return
 
@@ -215,6 +227,7 @@ def run(job: dict, jdir: Path) -> None:
 
     if not segments:
         raise RuntimeError("未能编排出任何片段,请检查素材时长")
+    _append_outro(job, segments)
     _finalize(job, jdir, segments, mode="beat")
 
 

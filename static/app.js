@@ -4,6 +4,7 @@ let currentUser = null;
 let currentCredits = null;
 let authMode = "login";
 let orderedVideoFiles = [];
+let bgmLibrary = { categories: [], tracks: [] };
 
 const AUTH_COPY = {
   login: {
@@ -254,6 +255,18 @@ function currentMode() {
   return document.querySelector('input[name="mode"]:checked').value;
 }
 
+function selectedBgmSource() {
+  return document.querySelector('input[name="bgm_source_choice"]:checked')?.value || "library";
+}
+
+function recommendedBgmCategory(mode = currentMode()) {
+  const style = $("#job-form").narration_style?.value;
+  if (mode === "beat") return "beat";
+  if (style === "romance") return "romance";
+  if (style === "revenge") return "revenge";
+  return mode === "narration" ? "romance" : "suspense";
+}
+
 function getPrimaryVideoFile() {
   return orderedVideoFiles[0] || $("#job-form").videos.files[0];
 }
@@ -311,7 +324,7 @@ function applyMode() {
   $("#mode-summary-copy").textContent = modeCopy.copy;
   $("#mode-summary-tags").innerHTML = modeCopy.tags.map((tag) => `<span>${tag}</span>`).join("");
   $("#bgm-label").textContent = plot ? "背景配乐（可选，不卡点）" : "背景音乐（卡点依据，可选）";
-  $("#outro-row").style.display = plot ? "" : "none";
+  $("#outro-row").style.display = "";
   $("#asr-row").style.display = (plot || narration) ? "none" : "";
   $("#narration-options").style.display = narration ? "grid" : "none";
   if (narration) {
@@ -323,6 +336,7 @@ function applyMode() {
     $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
   }
   updateBillingPreview();
+  applyBgmRecommendation();
 }
 
 for (const radio of document.querySelectorAll('input[name="mode"]')) {
@@ -330,6 +344,7 @@ for (const radio of document.querySelectorAll('input[name="mode"]')) {
 }
 $("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
 $("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
+$("#job-form").narration_style?.addEventListener("change", applyBgmRecommendation);
 
 $("#auth-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -348,6 +363,97 @@ $("#auth-backdrop").addEventListener("click", closeAuthModal);
 $("#credits-entry-btn").addEventListener("click", openCreditsModal);
 $("#credits-close-btn").addEventListener("click", closeCreditsModal);
 $("#credits-backdrop").addEventListener("click", closeCreditsModal);
+
+async function loadBgmLibrary() {
+  try {
+    bgmLibrary = await (await fetch("/api/bgm")).json();
+  } catch {
+    bgmLibrary = { categories: [], tracks: [] };
+  }
+  renderBgmCategories();
+  applyBgmRecommendation();
+}
+
+function renderBgmCategories() {
+  const select = $("#bgm-category");
+  if (!select) return;
+  const categories = bgmLibrary.categories || [];
+  select.innerHTML = categories.length
+    ? categories.map((cat) => `<option value="${escapeHtml(cat.id)}">${escapeHtml(cat.name)}</option>`).join("")
+    : '<option value="">暂无分类</option>';
+}
+
+function applyBgmRecommendation() {
+  const select = $("#bgm-category");
+  if (!select || !(bgmLibrary.categories || []).length) return;
+  const wanted = recommendedBgmCategory();
+  if ([...select.options].some((opt) => opt.value === wanted)) select.value = wanted;
+  renderBgmTracks();
+  updateBgmSourcePanels();
+}
+
+function renderBgmTracks() {
+  const category = $("#bgm-category")?.value || "";
+  const select = $("#bgm-track");
+  if (!select) return;
+  const tracks = (bgmLibrary.tracks || []).filter((track) => track.category === category);
+  if (!tracks.length) {
+    select.innerHTML = '<option value="">该分类暂无曲目</option>';
+  } else {
+    select.innerHTML = tracks.map((track) => {
+      const suffix = track.available ? "" : "（未放入文件）";
+      const disabled = track.available ? "" : " disabled";
+      return `<option value="${escapeHtml(track.id)}"${disabled}>${escapeHtml(track.title)} · ${escapeHtml(track.source)}${suffix}</option>`;
+    }).join("");
+    const firstAvailable = tracks.find((track) => track.available);
+    select.value = firstAvailable ? firstAvailable.id : "";
+  }
+  updateBgmLicenseNote();
+}
+
+function currentBgmTrack() {
+  const id = $("#bgm-track")?.value;
+  return (bgmLibrary.tracks || []).find((track) => track.id === id) || null;
+}
+
+function updateBgmLicenseNote() {
+  const note = $("#bgm-license-note");
+  const btn = $("#bgm-preview-btn");
+  const track = currentBgmTrack();
+  if (!note || !btn) return;
+  if (!track) {
+    note.textContent = "该分类暂无可用曲目。请先把已确认授权的 MP3 放入 assets/bgm 对应目录。";
+    btn.disabled = true;
+    return;
+  }
+  btn.disabled = !track.available;
+  note.textContent = track.available
+    ? `${track.source} · ${track.license}${track.attribution_required ? " · 需要署名" : " · 无需署名"}`
+    : `已登记：${track.source}。文件未放入本地目录，暂不可试听或提交。`;
+}
+
+function updateBgmSourcePanels() {
+  const source = selectedBgmSource();
+  $("#bgm-library-panel").style.display = source === "library" ? "grid" : "none";
+  $("#bgm-upload-panel").style.display = source === "upload" ? "block" : "none";
+  const audio = $("#bgm-audio");
+  audio.pause();
+  if (source !== "library") audio.removeAttribute("src");
+}
+
+for (const radio of document.querySelectorAll('input[name="bgm_source_choice"]')) {
+  radio.addEventListener("change", updateBgmSourcePanels);
+}
+$("#bgm-category")?.addEventListener("change", renderBgmTracks);
+$("#bgm-track")?.addEventListener("change", updateBgmLicenseNote);
+$("#bgm-preview-btn")?.addEventListener("click", () => {
+  const track = currentBgmTrack();
+  if (!track?.available || !track.audio_url) return;
+  const audio = $("#bgm-audio");
+  const absolute = new URL(track.audio_url, location.origin).href;
+  if (audio.src !== absolute) audio.src = track.audio_url;
+  audio.play();
+});
 
 const maskState = { x: 10, y: 78, w: 80, h: 14 };
 const stage = $("#mask-stage");
@@ -649,8 +755,20 @@ $("#job-form").addEventListener("submit", async (e) => {
   const fd = new FormData();
   const videosToUpload = orderedVideoFiles.length ? orderedVideoFiles : Array.from(form.videos.files);
   for (const f of videosToUpload) fd.append("videos", f);
-  if (form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
-  if (currentMode() === "plot" && form.outro.files[0]) fd.append("outro", form.outro.files[0]);
+  const bgmSource = selectedBgmSource();
+  fd.append("bgm_source", bgmSource);
+  fd.append("bgm_library_id", bgmSource === "library" ? (form.bgm_library_id?.value || "") : "");
+  if (bgmSource === "library") {
+    const track = currentBgmTrack();
+    if (!track?.available) {
+      alert("当前系统 BGM 尚未放入本地文件，请换一首或选择自己上传 BGM。");
+      btn.disabled = false;
+      btn.textContent = "开始生成";
+      return;
+    }
+  }
+  if (bgmSource === "upload" && form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
+  if (form.outro.files[0]) fd.append("outro", form.outro.files[0]);
   if (form.dedupe_overlay.files[0]) fd.append("dedupe_overlay", form.dedupe_overlay.files[0]);
   fd.append("mode", currentMode());
   fd.append("target_duration", form.target_duration.value);
@@ -917,4 +1035,5 @@ applyMode();
 updateVoiceOptions();
 setAuthMode("login");
 updateBillingPreview();
+loadBgmLibrary();
 loadMe();

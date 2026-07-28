@@ -245,12 +245,78 @@ input, select {
 }
 input[type="file"] { padding: 7px; color: #cbd5e1; }
 input[type="range"] { padding: 0; accent-color: var(--blue); }
+audio { width: 100%; min-height: 36px; }
 
 .row, .file-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px;
 }
+.bgm-picker {
+  border: 1px solid #2b374b;
+  background: rgba(12, 19, 32, 0.78);
+  border-radius: 8px;
+  padding: 12px;
+  display: grid;
+  gap: 12px;
+}
+.bgm-picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  color: #b7c1d1;
+  font-size: 13px;
+}
+.bgm-picker-head span {
+  display: block;
+  font-weight: 700;
+  color: #d8e2f0;
+}
+.bgm-picker-head small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.bgm-source-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: min(360px, 100%);
+  flex: 0 0 min(360px, 100%);
+}
+.bgm-source-tabs label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  border: 1px solid #2b374b;
+  border-radius: 8px;
+  background: #0d1624;
+  color: #d8e2f0;
+  font-size: 12px;
+}
+.bgm-source-tabs input {
+  width: auto;
+  accent-color: var(--mode-accent);
+}
+.bgm-library-panel {
+  display: grid;
+  gap: 10px;
+}
+.bgm-control-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(260px, 1.4fr);
+  gap: 12px;
+}
+.bgm-preview-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+.bgm-preview-row button { min-height: 38px; }
 .video-order-panel {
   display: grid;
   gap: 10px;
@@ -997,6 +1063,15 @@ button:disabled { background: #334155; cursor: wait; color: #94a3b8; }
 @media (max-width: 720px) {
   .app-header { align-items: flex-start; flex-direction: column; }
   #mode-switch { grid-template-columns: 1fr; }
+  .bgm-picker-head { display: grid; }
+  .bgm-source-tabs {
+    width: 100%;
+    flex-basis: auto;
+  }
+  .bgm-control-grid,
+  .bgm-preview-row {
+    grid-template-columns: 1fr;
+  }
   .mode-option span { min-height: auto; }
   .card { padding: 14px; }
   .form-section { padding: 12px; }

@@ -12,7 +12,7 @@ from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Respons
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, credits, jobstore, orchestrator
+from . import auth, bgm_library, credits, jobstore, orchestrator
 from .config import ROOT, settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -166,6 +166,8 @@ async def create_job(
     user: auth.CurrentUser = Depends(auth.get_current_user),
     videos: list[UploadFile] = File(...),
     bgm: UploadFile | None = File(None),
+    bgm_source: str = Form("upload"),
+    bgm_library_id: str = Form(""),
     outro: UploadFile | None = File(None),
     dedupe_overlay: UploadFile | None = File(None),
     mode: str = Form("beat"),
@@ -234,6 +236,8 @@ async def create_job(
         "mask_enabled": mask_enabled,
         "mask_x": mask_x, "mask_y": mask_y, "mask_w": mask_w, "mask_h": mask_h,
         "bgm_volume": max(0.0, min(bgm_volume, 2.0)),
+        "bgm_source": bgm_source if bgm_source in ("library", "upload", "none") else "upload",
+        "bgm_library_id": bgm_library_id.strip()[:120],
         "voice_volume": max(0.0, min(voice_volume, 2.0)),
         "subtitle_language": subtitle_language,
         "audio_language": audio_language,
@@ -299,6 +303,22 @@ async def create_job(
         with dst.open("wb") as f:
             shutil.copyfileobj(bgm.file, f)
         job["inputs"]["bgm"] = f"input/{dst.name}"
+        job["artifacts"]["bgm_source"] = {"type": "upload", "name": bgm.filename}
+    elif options["bgm_source"] == "library" and options["bgm_library_id"]:
+        try:
+            rel, track = bgm_library.copy_track_to_job(options["bgm_library_id"], jdir / "input")
+        except FileNotFoundError:
+            raise HTTPException(400, "选择的系统 BGM 暂不可用，请换一首或改为上传 BGM")
+        job["inputs"]["bgm"] = rel
+        job["artifacts"]["bgm_source"] = {
+            "type": "library",
+            "id": track.get("id"),
+            "title": track.get("title"),
+            "artist": track.get("artist"),
+            "source": track.get("source"),
+            "license": track.get("license"),
+            "source_url": track.get("source_url"),
+        }
 
     if outro and outro.filename:
         ext = Path(outro.filename).suffix.lower()
@@ -354,6 +374,20 @@ def list_voices():
         {"id": "english_female", "name": "女声", "language": "en-US", "provider": "internal"},
         {"id": "english_male", "name": "男声", "language": "en-US", "provider": "internal"},
     ]
+
+
+@app.get("/api/bgm")
+def list_bgm():
+    return bgm_library.list_tracks()
+
+
+@app.get("/api/bgm/{track_id}/audio")
+def bgm_audio(track_id: str):
+    try:
+        path = bgm_library.track_file(track_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "BGM 不存在或未放入本地文件")
+    return FileResponse(path, filename=path.name, media_type="audio/mpeg")
 
 
 @app.get("/api/jobs/{job_id}")
