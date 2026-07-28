@@ -69,6 +69,28 @@ def _beat_windows(beats: list[float], target_duration: float) -> list[float]:
     return windows
 
 
+def _loop_beats_for_target(beats: list[float], bgm_duration: float, target_duration: float) -> list[float]:
+    """Loop detected BGM beat points so beat-mode can exceed one BGM pass."""
+    base = sorted({round(float(b), 4) for b in beats if float(b) >= 0})
+    if len(base) < 2:
+        return base
+    period = float(bgm_duration or 0)
+    if period <= 0:
+        period = max(base[-1], target_duration)
+    if period <= 0 or target_duration <= period:
+        return base
+    expanded = []
+    offset = 0.0
+    limit = target_duration + MAX_CLIP + 1.0
+    while offset <= limit:
+        for beat in base:
+            value = beat + offset
+            if value <= limit:
+                expanded.append(round(value, 4))
+        offset += period
+    return sorted(set(expanded))
+
+
 def _plot_segments(job: dict, jdir: Path) -> list[dict]:
     """plot 模式:钩子在前 + LLM 选定的剧情片段依序,全部保留原声。
 
@@ -170,10 +192,13 @@ def run(job: dict, jdir: Path) -> None:
     highlights = json.loads((jdir / job["artifacts"]["highlights"]).read_text(encoding="utf-8"))
     beats_data = json.loads((jdir / job["artifacts"]["beats"]).read_text(encoding="utf-8"))
 
-    bgm_duration = job["artifacts"].get("bgm_duration") or DEFAULT_TARGET
-    target = min(float(opts.get("target_duration") or DEFAULT_TARGET), bgm_duration)
+    bgm_duration = float(job["artifacts"].get("bgm_duration") or DEFAULT_TARGET)
+    target = float(opts.get("target_duration") or DEFAULT_TARGET)
+    beats = _loop_beats_for_target(beats_data["beats"], bgm_duration, target)
+    if target > bgm_duration:
+        job["stages"]["script"]["message"] = "目标时长超过 BGM 时长,已循环 BGM 节拍补齐"
 
-    windows = _beat_windows(beats_data["beats"], target)
+    windows = _beat_windows(beats, target)
     if not windows:
         raise RuntimeError("无法从节拍数据生成剪辑窗口")
 
