@@ -377,15 +377,18 @@ async function loadBgmLibrary() {
 function renderBgmCategories() {
   const select = $("#bgm-category");
   if (!select) return;
-  const categories = bgmLibrary.categories || [];
+  const availableCategoryIds = new Set((bgmLibrary.tracks || [])
+    .filter((track) => track.available)
+    .map((track) => track.category));
+  const categories = (bgmLibrary.categories || []).filter((cat) => availableCategoryIds.has(cat.id));
   select.innerHTML = categories.length
     ? categories.map((cat) => `<option value="${escapeHtml(cat.id)}">${escapeHtml(cat.name)}</option>`).join("")
-    : '<option value="">暂无分类</option>';
+    : '<option value="">暂无可用曲库</option>';
 }
 
 function applyBgmRecommendation() {
   const select = $("#bgm-category");
-  if (!select || !(bgmLibrary.categories || []).length) return;
+  if (!select || !select.options.length) return;
   const wanted = recommendedBgmCategory();
   if ([...select.options].some((opt) => opt.value === wanted)) select.value = wanted;
   renderBgmTracks();
@@ -396,17 +399,14 @@ function renderBgmTracks() {
   const category = $("#bgm-category")?.value || "";
   const select = $("#bgm-track");
   if (!select) return;
-  const tracks = (bgmLibrary.tracks || []).filter((track) => track.category === category);
+  const tracks = (bgmLibrary.tracks || []).filter((track) => track.category === category && track.available);
   if (!tracks.length) {
-    select.innerHTML = '<option value="">该分类暂无曲目</option>';
+    select.innerHTML = '<option value="">该分类暂无可用曲目</option>';
   } else {
-    select.innerHTML = tracks.map((track) => {
-      const suffix = track.available ? "" : "（未放入文件）";
-      const disabled = track.available ? "" : " disabled";
-      return `<option value="${escapeHtml(track.id)}"${disabled}>${escapeHtml(track.title)} · ${escapeHtml(track.source)}${suffix}</option>`;
-    }).join("");
-    const firstAvailable = tracks.find((track) => track.available);
-    select.value = firstAvailable ? firstAvailable.id : "";
+    select.innerHTML = tracks
+      .map((track) => `<option value="${escapeHtml(track.id)}">${escapeHtml(track.title)} · ${escapeHtml(track.source)}</option>`)
+      .join("");
+    select.value = tracks[0].id;
   }
   updateBgmLicenseNote();
 }
@@ -422,14 +422,12 @@ function updateBgmLicenseNote() {
   const track = currentBgmTrack();
   if (!note || !btn) return;
   if (!track) {
-    note.textContent = "该分类暂无可用曲目。请先把已确认授权的 MP3 放入 assets/bgm 对应目录。";
+    note.textContent = "该分类暂无可用曲目。";
     btn.disabled = true;
     return;
   }
-  btn.disabled = !track.available;
-  note.textContent = track.available
-    ? `${track.source} · ${track.license}${track.attribution_required ? " · 需要署名" : " · 无需署名"}`
-    : `已登记：${track.source}。文件未放入本地目录，暂不可试听或提交。`;
+  btn.disabled = false;
+  note.textContent = `${track.source} · ${track.license}${track.attribution_required ? " · 需要署名" : " · 无需署名"}`;
 }
 
 function updateBgmSourcePanels() {
