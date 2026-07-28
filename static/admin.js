@@ -53,6 +53,30 @@ function creditTypeLabel(type) {
   }[type] || type || "-";
 }
 
+function userStatusLabel(status) {
+  return {
+    active: "正常",
+    disabled: "已停用",
+    deleted: "已删除",
+  }[status] || status || "-";
+}
+
+function userActionButtons(user) {
+  const adjust = `<button type="button" class="secondary-btn mini-btn" data-adjust-user="${user.id}" data-adjust-email="${escapeHtml(user.email)}">调整积分</button>`;
+  if (user.role === "admin") return adjust;
+  if (user.status === "active") {
+    return `
+      ${adjust}
+      <button type="button" class="secondary-btn mini-btn" data-user-status="${user.id}" data-status="disabled" data-email="${escapeHtml(user.email)}">停用</button>
+      <button type="button" class="secondary-btn danger-btn mini-btn" data-user-status="${user.id}" data-status="deleted" data-email="${escapeHtml(user.email)}">删除</button>
+    `;
+  }
+  return `
+    ${adjust}
+    <button type="button" class="secondary-btn mini-btn" data-user-status="${user.id}" data-status="active" data-email="${escapeHtml(user.email)}">恢复</button>
+  `;
+}
+
 function renderUsers(users) {
   $("#users-body").innerHTML = users.length
     ? users.map((user) => `
@@ -60,10 +84,10 @@ function renderUsers(users) {
         <td>${user.id}</td>
         <td>${escapeHtml(user.email)}</td>
         <td>${user.role === "admin" ? "管理员" : "用户"}</td>
-        <td>${user.status === "active" ? "正常" : escapeHtml(user.status)}</td>
+        <td>${escapeHtml(userStatusLabel(user.status))}</td>
         <td>${user.credits ? `${user.credits.balance} / 冻结 ${user.credits.frozen}` : "-"}</td>
         <td>${user.job_count || 0}</td>
-        <td><button type="button" class="secondary-btn mini-btn" data-adjust-user="${user.id}" data-adjust-email="${escapeHtml(user.email)}">加积分</button></td>
+        <td class="admin-actions">${userActionButtons(user)}</td>
         <td>${escapeHtml(user.created_at || "-")}</td>
         <td>${escapeHtml(user.last_job_at || "-")}</td>
       </tr>
@@ -114,6 +138,18 @@ async function apiGet(url) {
   return resp.json();
 }
 
+async function postForm(url, data) {
+  const form = new FormData();
+  Object.entries(data).forEach(([key, value]) => form.append(key, value));
+  const resp = await fetch(url, {
+    method: "POST",
+    body: form,
+    credentials: "same-origin",
+  });
+  if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
+  return resp.json();
+}
+
 async function loadAdmin() {
   try {
     const me = await apiGet("/api/auth/me");
@@ -141,12 +177,31 @@ async function loadAdmin() {
 
 $("#refresh-btn")?.addEventListener("click", loadAdmin);
 $("#users-body")?.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-adjust-user]");
-  if (!btn) return;
-  $("#adjust-form").user_id.value = btn.dataset.adjustUser;
-  $("#adjust-user-label").textContent = `给 ${btn.dataset.adjustEmail} 手动增加或扣减积分。`;
-  $("#adjust-message").textContent = "";
-  $("#adjust-modal").style.display = "grid";
+  const adjustBtn = e.target.closest("[data-adjust-user]");
+  if (adjustBtn) {
+    $("#adjust-form").user_id.value = adjustBtn.dataset.adjustUser;
+    $("#adjust-form").amount.value = "30";
+    $("#adjust-form").note.value = "内测手动调整积分";
+    $("#adjust-user-label").textContent = `给 ${adjustBtn.dataset.adjustEmail} 手动增加或扣减积分，扣减请输入负数。`;
+    $("#adjust-message").textContent = "";
+    $("#adjust-modal").style.display = "grid";
+    return;
+  }
+  const statusBtn = e.target.closest("[data-user-status]");
+  if (!statusBtn) return;
+  const actionLabel = { active: "恢复", disabled: "停用", deleted: "软删除" }[statusBtn.dataset.status] || "调整";
+  const tip = statusBtn.dataset.status === "deleted"
+    ? "软删除后该账号无法登录，但历史任务和积分流水会保留。"
+    : "";
+  if (!confirm(`确认${actionLabel}账号 ${statusBtn.dataset.email} 吗？${tip}`)) return;
+  statusBtn.disabled = true;
+  postForm("/api/admin/users/status", {
+    user_id: statusBtn.dataset.userStatus,
+    status: statusBtn.dataset.status,
+  }).then(loadAdmin).catch((err) => {
+    alert(err.message || "账号状态调整失败");
+    statusBtn.disabled = false;
+  });
 });
 $("#adjust-close-btn")?.addEventListener("click", () => { $("#adjust-modal").style.display = "none"; });
 $("#adjust-backdrop")?.addEventListener("click", () => { $("#adjust-modal").style.display = "none"; });

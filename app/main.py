@@ -108,7 +108,7 @@ def admin_overview(user: auth.CurrentUser = Depends(auth.get_current_user)):
     jobs = jobstore.list_admin_jobs(auth.admin_job_owners())
     summary = jobstore.admin_summary(jobs)
     summary["total_users"] = len(users)
-    return {"summary": summary, "users": users[:8], "jobs": jobs[:10]}
+    return {"summary": summary, "users": users, "jobs": jobs[:10]}
 
 
 @app.get("/api/admin/users")
@@ -159,6 +159,16 @@ def admin_adjust_credits(
 ):
     auth.require_admin(user)
     return credits.admin_adjust(user_id, amount, note, user)
+
+
+@app.post("/api/admin/users/status")
+def admin_set_user_status(
+    user_id: int = Form(...),
+    status: str = Form(...),
+    user: auth.CurrentUser = Depends(auth.get_current_user),
+):
+    auth.require_admin(user)
+    return auth.admin_set_user_status(user_id, status, user)
 
 
 @app.post("/api/jobs")

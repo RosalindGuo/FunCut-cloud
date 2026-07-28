@@ -233,6 +233,31 @@ def admin_list_users() -> list[dict]:
     return users
 
 
+def admin_set_user_status(user_id: int, status: str, admin: CurrentUser) -> dict:
+    status = (status or "").strip().lower()
+    if status not in {"active", "disabled", "deleted"}:
+        raise HTTPException(400, "不支持的账号状态")
+    if int(user_id) == int(admin.id):
+        raise HTTPException(400, "不能操作当前登录的管理员账号")
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT id, email, role, status FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "账号不存在")
+        role = _role_for_email(str(row["email"]))
+        if role == "admin":
+            raise HTTPException(400, "不能停用或删除管理员账号")
+        conn.execute(
+            "UPDATE users SET status = ?, role = ? WHERE id = ?",
+            (status, role, user_id),
+        )
+        if status != "active":
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    return {"id": user_id, "email": row["email"], "status": status}
+
+
 def _utc_text_to_beijing(value: str | None) -> str:
     if not value:
         return ""
