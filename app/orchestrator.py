@@ -129,6 +129,10 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "安全限制" in message or "data_inspection_failed" in text or "inappropriate content" in text:
+        return "素材剧情内容触发安全限制，系统已尝试安全改写但仍未生成成功，请更换素材或减少敏感片段后重试。"
+    if stage_name == "subtitles" and ("多次尝试仍失败" in message or "connection reset" in text or "connection aborted" in text):
+        return "字幕识别服务暂时不稳定，系统已自动重试但仍未成功，请稍后重新提交。"
     if "api key" in text or "accesskey" in text or "unauthorized" in text:
         return "服务配置异常，请检查对应 API Key 或云服务权限后重试。"
     if "rate limit" in text or "requests rate limit" in text:

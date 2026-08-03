@@ -11,6 +11,11 @@ from ..config import settings
 MAX_RETRIES = 2
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
 _CJK_TEXT = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_SAFETY_ERROR_MARKERS = ("data_inspection_failed", "inappropriate content", "内容安全", "安全拦截")
+
+
+class LLMContentSafetyError(RuntimeError):
+    pass
 
 
 STYLE_LABELS = {
@@ -75,6 +80,7 @@ Rules:
 8. If source subtitles contain Chinese names, company names, or places, romanize them or replace them with natural {language_name} descriptions such as "the heroine", "the Lu heir", or "the Qiao family business".
 9. For non-Chinese target languages, never output Chinese characters in "summary" or any line "text".
 10. Keep the narration perspective consistent across all lines. Do not mix first-person and third-person narration.
+11. Make the final narration suitable for public short-video platforms. Avoid graphic violence, explicit sexual wording, hate, self-harm, illegal instructions, or real-person harassment. When the source contains risky content, summarize it in neutral drama terms.
 
 JSON format:
 {{
@@ -118,6 +124,48 @@ def _srt_to_prompt_lines(srt_text: str, video_index: int) -> str:
     return "\n".join(lines)
 
 
+def _sanitize_subtitle_lines(text: str) -> str:
+    """Reduce policy-triggering wording while preserving story structure."""
+    replacements = {
+        "强奸": "严重伤害",
+        "強奸": "严重伤害",
+        "性侵": "严重伤害",
+        "裸": "私密",
+        "床戏": "亲密冲突",
+        "自杀": "崩溃",
+        "杀人": "伤害他人",
+        "杀了": "伤害了",
+        "杀死": "伤害",
+        "血腥": "激烈",
+        "尸体": "现场",
+        "毒品": "违禁物",
+        "吸毒": "接触违禁物",
+        "rape": "serious harm",
+        "raped": "serious harm",
+        "naked": "private",
+        "suicide": "breakdown",
+        "kill": "hurt",
+        "murder": "crime",
+        "corpse": "scene",
+        "drug": "restricted item",
+    }
+    cleaned = text
+    for src, dst in replacements.items():
+        cleaned = re.sub(re.escape(src), dst, cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+def _safety_prompt(prompt: str) -> str:
+    cleaned = _sanitize_subtitle_lines(prompt)
+    return (
+        "Safety rewrite mode:\n"
+        "The source drama may contain intense conflict. Do not repeat graphic, explicit, or policy-sensitive wording. "
+        "First internally convert risky source wording into neutral plot descriptions, then produce a compliant recap. "
+        "Keep all output suitable for public short-video platforms.\n\n"
+        + cleaned
+    )
+
+
 def _call_llm(prompt: str) -> dict:
     resp = requests.post(
         f"{settings.llm.base_url}/chat/completions",
@@ -139,7 +187,10 @@ def _call_llm(prompt: str) -> dict:
             detail = json.dumps(resp.json().get("error") or {}, ensure_ascii=False)[:300]
         except ValueError:
             detail = resp.text[:300]
-        raise RuntimeError(f"LLM API {resp.status_code}: {detail}")
+        message = f"LLM API {resp.status_code}: {detail}"
+        if any(marker in message.lower() for marker in _SAFETY_ERROR_MARKERS):
+            raise LLMContentSafetyError(message)
+        raise RuntimeError(message)
     return json.loads(resp.json()["choices"][0]["message"]["content"])
 
 
@@ -251,8 +302,9 @@ def run(job: dict, jdir: Path) -> None:
     )
 
     last_problems: list[str] = []
+    used_safety_retry = False
     for attempt in range(MAX_RETRIES + 1):
-        job["stages"]["narration_script"]["message"] = f"生成对应语言解说稿 {attempt + 1}/{MAX_RETRIES + 1}"
+        job["stages"]["narration_script"]["message"] = f"生成解说文案 {attempt + 1}/{MAX_RETRIES + 1}"
         jobstore.save(job)
         attempt_prompt = prompt
         if last_problems:
@@ -261,6 +313,24 @@ def run(job: dict, jdir: Path) -> None:
             jobstore.add_usage(job, "aliyun_llm_requests", 1)
             jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
             plan = _call_llm(attempt_prompt)
+        except LLMContentSafetyError as exc:
+            if used_safety_retry:
+                raise RuntimeError("素材内容触发安全限制，安全改写后仍无法生成解说文案") from exc
+            used_safety_retry = True
+            job["stages"]["narration_script"]["message"] = "剧情内容较敏感，正在安全改写后重新生成"
+            jobstore.save(job)
+            safe_prompt = _safety_prompt(prompt)
+            if last_problems:
+                safe_prompt += "\n\nAlso fix these validation problems:\n- " + "\n- ".join(last_problems[:6])
+            jobstore.add_usage(job, "aliyun_llm_requests", 1)
+            jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(safe_prompt))
+            try:
+                plan = _call_llm(safe_prompt)
+            except LLMContentSafetyError as retry_exc:
+                raise RuntimeError("素材内容触发安全限制，安全改写后仍无法生成解说文案") from retry_exc
+            except (json.JSONDecodeError, KeyError) as exc:
+                last_problems = [f"Safe rewrite did not return valid JSON: {exc}"]
+                continue
         except (json.JSONDecodeError, KeyError) as exc:
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue

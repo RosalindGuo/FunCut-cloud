@@ -22,6 +22,7 @@ TRANSCRIPTION_URL = f"{BASE}/api/v1/services/audio/asr/transcription"
 TASK_URL = f"{BASE}/api/v1/tasks/{{task_id}}"
 MODEL = "fun-asr"
 FAILED_STATUSES = {"FAILED", "CANCELED", "UNKNOWN"}
+ASR_RETRY_DELAYS = (10, 30)
 
 
 def _headers(extra: dict | None = None) -> dict:
@@ -120,6 +121,72 @@ def _result_to_srt(result_json: dict) -> str:
     return "\n".join(blocks)
 
 
+def _is_retryable_error(exc: Exception) -> bool:
+    if isinstance(exc, (
+        requests.Timeout,
+        requests.ConnectionError,
+        requests.exceptions.ChunkedEncodingError,
+    )):
+        return True
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else 0
+        return status in {408, 425, 429, 500, 502, 503, 504}
+    text = str(exc).lower()
+    retry_markers = (
+        "connection reset",
+        "connection aborted",
+        "remote end closed",
+        "temporarily unavailable",
+        "timed out",
+        "timeout",
+        "read operation timed out",
+        "转写超时",
+    )
+    return any(marker in text for marker in retry_markers)
+
+
+def _transcribe_with_retry(job: dict, local_audio: Path, video_index: int, total: int) -> str:
+    from .. import jobstore
+
+    srt_file = local_audio.with_name(f"subtitle_{video_index}.srt")
+    if srt_file.exists() and srt_file.stat().st_size > 0:
+        job["stages"]["subtitles"]["message"] = f"字幕识别已复用缓存 {video_index + 1}/{total}"
+        jobstore.save(job)
+        return f"work/{srt_file.name}"
+
+    attempts = len(ASR_RETRY_DELAYS) + 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        if attempt:
+            delay = ASR_RETRY_DELAYS[attempt - 1]
+            job["stages"]["subtitles"]["message"] = (
+                f"字幕识别服务波动，正在自动重试 {attempt}/{attempts - 1}"
+            )
+            jobstore.save(job)
+            time.sleep(delay)
+        try:
+            job["stages"]["subtitles"]["message"] = (
+                f"识别字幕 {video_index + 1}/{total}"
+                if attempt == 0 else f"重新识别字幕 {video_index + 1}/{total}"
+            )
+            jobstore.save(job)
+            oss_url = _upload(_get_policy(), local_audio)
+            result = _poll(_submit(oss_url))
+            url = result.get("transcription_url")
+            if not url:
+                raise RuntimeError("转写结果缺少 transcription_url")
+            resp = HTTP.get(url, timeout=60)
+            resp.raise_for_status()
+            srt_text = _result_to_srt(resp.json())
+            srt_file.write_text(srt_text, encoding="utf-8")
+            return f"work/{srt_file.name}"
+        except Exception as exc:
+            last_error = exc
+            if attempt >= attempts - 1 or not _is_retryable_error(exc):
+                break
+    raise RuntimeError(f"字幕识别多次尝试仍失败: {last_error}")
+
+
 def run(job: dict, jdir: Path) -> None:
     work = jdir / "work"
     srt_map = {}
@@ -127,7 +194,7 @@ def run(job: dict, jdir: Path) -> None:
     for i, media in enumerate(job["media"]):
         if not media["has_audio"]:
             continue
-        job["stages"]["subtitles"]["message"] = f"转写视频 {i + 1}/{total}"
+        job["stages"]["subtitles"]["message"] = f"准备识别字幕 {i + 1}/{total}"
         job["stages"]["subtitles"]["progress"] = int(i / total * 100)
         from .. import jobstore
         jobstore.save(job)
@@ -139,15 +206,5 @@ def run(job: dict, jdir: Path) -> None:
                         desc="提取转写音频")
         jobstore.add_usage(job, "aliyun_asr_audio_seconds", float(media.get("duration") or 0))
         jobstore.add_usage(job, "aliyun_asr_requests", 1)
-        oss_url = _upload(_get_policy(), m4a)
-        result = _poll(_submit(oss_url))
-        url = result.get("transcription_url")
-        if not url:
-            raise RuntimeError("转写结果缺少 transcription_url")
-        resp = HTTP.get(url, timeout=60)
-        resp.raise_for_status()
-        srt_text = _result_to_srt(resp.json())
-        srt_file = work / f"subtitle_{i}.srt"
-        srt_file.write_text(srt_text, encoding="utf-8")
-        srt_map[str(i)] = f"work/{srt_file.name}"
+        srt_map[str(i)] = _transcribe_with_retry(job, m4a, i, total)
     job["artifacts"]["subtitles"] = srt_map

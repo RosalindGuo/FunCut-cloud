@@ -854,22 +854,19 @@ function renderStages(job) {
   }
   renderJobSummary(job);
   ul.innerHTML = "";
-  const names = visibleStageNames(job);
-  names.forEach((name, index) => {
-    const st = job.stages[name];
-    if (!st) return;
+  const groups = userStageGroups(job);
+  groups.forEach((group, index) => {
     const li = document.createElement("li");
-    li.className = `stage-item stage-${st.status}`;
-    const pct = st.status === "running" && st.progress ? ` ${st.progress}%` : "";
-    const elapsed = stageDurationText(st);
-    const badgeText = `${statusText(st.status)}${pct}`;
-    const progress = st.status === "running" && st.progress
-      ? `<i style="width:${Math.min(Math.max(+st.progress || 0, 0), 100)}%"></i>`
+    li.className = `stage-item stage-${group.status}`;
+    const pct = group.status === "running" && group.progress ? ` ${group.progress}%` : "";
+    const badgeText = `${statusText(group.status)}${pct}`;
+    const progress = group.status === "running" && group.progress
+      ? `<i style="width:${Math.min(Math.max(+group.progress || 0, 0), 100)}%"></i>`
       : "";
     li.innerHTML = `<span class="stage-index">${index + 1}</span>
-      <div class="stage-main"><strong>${escapeHtml(st.label || stageName(name))}</strong>
-      <small>${escapeHtml(st.message || "等待系统处理")}</small>${progress ? `<div class="stage-progress">${progress}</div>` : ""}</div>
-      <div class="stage-side"><span class="badge ${st.status}">${badgeText}</span>${elapsed ? `<small>${elapsed}</small>` : ""}</div>`;
+      <div class="stage-main"><strong>${escapeHtml(group.title)}</strong>
+      <small>${escapeHtml(group.message)}</small>${progress ? `<div class="stage-progress">${progress}</div>` : ""}</div>
+      <div class="stage-side"><span class="badge ${group.status}">${badgeText}</span>${group.elapsed ? `<small>${group.elapsed}</small>` : ""}</div>`;
     ul.appendChild(li);
   });
 }
@@ -905,6 +902,107 @@ function visibleStageNames(job) {
   return names;
 }
 
+function userStageGroups(job) {
+  const mode = job.options?.mode || "beat";
+  const keepVocals = Boolean(job.options?.keep_vocals);
+  const enableAsr = Boolean(job.options?.enable_asr);
+  const defs = {
+    narration: [
+      { title: "素材分析", stages: ["probe", "audio_prep", "subtitles"], idle: "正在分析素材内容", running: "正在识别素材内容" },
+      { title: "剧情理解", stages: ["plot_analysis"], idle: "正在理解剧情脉络", running: "正在整理剧情重点" },
+      { title: "解说生成", stages: ["narration_script", "tts"], idle: "正在生成解说和配音", running: "正在生成解说和配音" },
+      { title: "视频合成", stages: ["script", "render"], idle: "正在合成画面、字幕和声音", running: "正在合成视频" },
+    ],
+    plot: [
+      { title: "素材分析", stages: ["probe", "audio_prep", ...(keepVocals ? ["separate"] : [])], idle: "正在分析素材内容", running: "正在准备素材和声音" },
+      { title: "剧情筛选", stages: ["subtitles", "plot_analysis"], idle: "正在筛选高光剧情", running: "正在筛选高光剧情" },
+      { title: "剪辑生成", stages: ["script"], idle: "正在生成剪辑方案", running: "正在生成剪辑方案" },
+      { title: "视频合成", stages: ["render"], idle: "正在合成视频", running: "正在合成视频" },
+    ],
+    beat: [
+      { title: "素材分析", stages: ["probe", "audio_prep", ...(enableAsr ? ["subtitles"] : [])], idle: "正在分析素材内容", running: "正在准备素材" },
+      { title: "节奏分析", stages: ["highlights", "beats"], idle: "正在分析节奏和画面", running: "正在分析节奏和画面" },
+      { title: "剪辑生成", stages: ["script"], idle: "正在匹配视频片段", running: "正在匹配视频片段" },
+      { title: "视频合成", stages: ["render"], idle: "正在合成视频", running: "正在合成视频" },
+    ],
+  };
+  const groups = defs[mode] || defs.beat;
+  return groups.map((group) => aggregateUserStage(job, group));
+}
+
+function aggregateUserStage(job, group) {
+  const stages = group.stages
+    .map((name) => ({ name, stage: job.stages?.[name] }))
+    .filter((item) => item.stage && item.stage.status !== "skipped");
+  if (!stages.length) {
+    return { title: group.title, status: "pending", message: group.idle, progress: 0, elapsed: "" };
+  }
+  const failed = stages.find((item) => item.stage.status === "failed");
+  if (failed) {
+    return {
+      title: group.title,
+      status: "failed",
+      message: userFriendlyStageMessage(failed.name, failed.stage, group, "failed"),
+      progress: 0,
+      elapsed: stageDurationText(failed.stage),
+    };
+  }
+  const running = stages.find((item) => item.stage.status === "running");
+  if (running) {
+    const completedBefore = stages.filter((item) => item.stage.status === "done").length;
+    const base = Math.round((completedBefore / Math.max(stages.length, 1)) * 100);
+    const current = Math.round((Number(running.stage.progress) || 0) / Math.max(stages.length, 1));
+    return {
+      title: group.title,
+      status: "running",
+      message: userFriendlyStageMessage(running.name, running.stage, group, "running"),
+      progress: Math.min(99, Math.max(5, base + current)),
+      elapsed: stageDurationText(running.stage),
+    };
+  }
+  if (stages.every((item) => item.stage.status === "done")) {
+    const elapsedSeconds = stages.reduce((sum, item) => sum + (Number(item.stage.duration_seconds) || 0), 0);
+    return {
+      title: group.title,
+      status: "done",
+      message: "已完成",
+      progress: 100,
+      elapsed: elapsedSeconds ? formatDuration(elapsedSeconds) : "",
+    };
+  }
+  if (stages.some((item) => item.stage.status === "done")) {
+    return { title: group.title, status: "running", message: group.running, progress: 50, elapsed: "" };
+  }
+  return { title: group.title, status: "pending", message: group.idle, progress: 0, elapsed: "" };
+}
+
+function userFriendlyStageMessage(name, stage, group, status) {
+  const raw = String(stage.message || "");
+  if (raw.includes("自动重试")) return raw;
+  if (raw.includes("安全改写")) return raw;
+  if (status === "failed") {
+    if (name === "subtitles") return "字幕识别暂时未完成";
+    if (name === "narration_script") return "解说文案未生成成功";
+    if (name === "tts") return "配音生成未完成";
+    if (name === "render") return "视频合成未完成";
+    return "该步骤未完成";
+  }
+  const messages = {
+    probe: "正在读取素材信息",
+    audio_prep: "正在准备声音素材",
+    separate: "正在处理人声和背景音",
+    subtitles: "正在识别素材内容",
+    plot_analysis: "正在理解剧情脉络",
+    narration_script: "正在生成解说文案",
+    tts: "正在生成解说配音",
+    highlights: "正在筛选可用画面",
+    beats: "正在分析 BGM 节奏",
+    script: "正在生成剪辑方案",
+    render: "正在合成视频",
+  };
+  return messages[name] || group.running || "正在处理";
+}
+
 function renderResult(job) {
   const area = $("#result-area");
   if (job.status === "done" && job.artifacts.final) {
@@ -931,7 +1029,11 @@ function renderResult(job) {
         ${extras}
       </div>`;
   } else if (job.status === "failed") {
-    area.innerHTML = `<div class="error-box">失败：${escapeHtml(job.user_error || job.error || "任务失败")}</div>`;
+    area.innerHTML = `<div class="error-box">
+      <strong>任务失败</strong>
+      <p>${escapeHtml(job.user_error || "系统处理失败，请调整素材后重试。")}</p>
+      <small>本次任务未完成，已冻结积分会自动退回。详细原因可在管理后台查看。</small>
+    </div>`;
   }
 }
 
