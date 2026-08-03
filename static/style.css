@@ -323,6 +323,88 @@ audio { width: 100%; min-height: 36px; }
   align-items: center;
 }
 .bgm-preview-row button { min-height: 38px; }
+.subtitle-preview-panel {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+.subtitle-preview-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+}
+.subtitle-preview-head strong {
+  color: #d8e2f0;
+  font-size: 13px;
+}
+.subtitle-preview-head span {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.subtitle-preview-frame {
+  position: relative;
+  width: min(340px, 100%);
+  aspect-ratio: 9 / 16;
+  justify-self: center;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #2b374b;
+  background:
+    linear-gradient(180deg, rgba(15, 23, 42, 0.16), rgba(15, 23, 42, 0.72)),
+    linear-gradient(135deg, #253246, #0b1018 62%, #182235);
+}
+.subtitle-preview-frame[data-orientation="landscape"] {
+  width: min(360px, 100%);
+  aspect-ratio: 16 / 9;
+}
+.subtitle-preview-text {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  color: #fff;
+  font-weight: 800;
+  line-height: 1.16;
+  text-align: center;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  text-shadow:
+    -1px -1px 0 #000,
+    1px -1px 0 #000,
+    -1px 1px 0 #000,
+    1px 1px 0 #000,
+    0 2px 5px rgba(0, 0, 0, 0.88);
+}
+.subtitle-preview-frame[data-size="small"] .subtitle-preview-text {
+  font-size: 18px;
+  max-width: 94%;
+  margin: 0 auto;
+}
+.subtitle-preview-frame[data-size="medium"] .subtitle-preview-text {
+  font-size: 21px;
+  max-width: 94%;
+  margin: 0 auto;
+}
+.subtitle-preview-frame[data-size="large"] .subtitle-preview-text {
+  font-size: 24px;
+  max-width: 94%;
+  margin: 0 auto;
+}
+.subtitle-preview-frame[data-position="top"] .subtitle-preview-text {
+  top: 20%;
+  transform: translateY(-50%);
+}
+.subtitle-preview-frame[data-position="middle"] .subtitle-preview-text {
+  top: 68%;
+  transform: translateY(-50%);
+}
+.subtitle-preview-frame[data-position="bottom"] .subtitle-preview-text {
+  bottom: 10%;
+}
 .video-order-panel {
   display: grid;
   gap: 10px;

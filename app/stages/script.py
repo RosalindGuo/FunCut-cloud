@@ -274,7 +274,8 @@ def _finalize(job: dict, jdir: Path, segments: list[dict], mode: str,
         script["narration_audio"] = narration_audio
     if narration_subtitles and opts.get("generate_narration_subtitles", True):
         script["narration_subtitles"] = narration_subtitles
-        script["subtitle_position"] = opts.get("narration_subtitle_position", "bottom")
+        script["subtitle_position"] = opts.get("narration_subtitle_position", "middle")
+        script["subtitle_size"] = opts.get("narration_subtitle_size", "medium")
     out = jdir / "work" / "script.json"
     out.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
     job["artifacts"]["script"] = "work/script.json"

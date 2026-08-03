@@ -68,6 +68,20 @@ def _ass_time(value: str) -> str:
     return f"{int(h)}:{int(m):02d}:{int(sec):02d}.{centis:02d}"
 
 
+def _srt_seconds(value: str) -> float:
+    h, m, rest = value.replace(",", ".").split(":")
+    sec, ms = rest.split(".")
+    return int(h) * 3600 + int(m) * 60 + int(sec) + int(ms[:3].ljust(3, "0")) / 1000
+
+
+def _ass_seconds(seconds: float) -> str:
+    centis_total = max(0, int(round(seconds * 100)))
+    h, rem = divmod(centis_total, 360_000)
+    m, rem = divmod(rem, 6_000)
+    s, cs = divmod(rem, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
 def _srt_time(seconds: float) -> str:
     ms_total = max(0, int(round(seconds * 1000)))
     h, rem = divmod(ms_total, 3_600_000)
@@ -81,33 +95,78 @@ def _ass_text(text: str) -> str:
     return escaped.replace("\n", r"\N")
 
 
-def _wrap_caption_text(text: str, max_lines: int = 3) -> str:
-    words = re.split(r"\s+", text.strip())
-    if len(words) <= max_lines or not words:
-        return text
-    lines = [""] * max_lines
-    total_chars = sum(len(w) for w in words) + max(0, len(words) - 1)
-    target = max(16, int(total_chars / max_lines) + 1)
-    line_index = 0
+def _caption_profile(size: str, target: dict) -> dict:
+    height_scale = float(target["h"]) / 1920
+    profiles = {
+        "small": {"font_base": 58, "max_chars": 28},
+        "medium": {"font_base": 68, "max_chars": 22},
+        "large": {"font_base": 78, "max_chars": 18},
+    }
+    profile = profiles.get(size, profiles["medium"]).copy()
+    profile["font_size"] = max(26, int(round(profile["font_base"] * height_scale)))
+    profile["max_lines"] = 3
+    return profile
+
+
+def _caption_lines(text: str, max_chars: int) -> list[str]:
+    clean = re.sub(r"\s+", " ", text.strip())
+    if not clean:
+        return []
+    if len(clean) <= max_chars:
+        return [clean]
+
+    words = clean.split(" ")
+    if len(words) <= 1:
+        return [clean[i:i + max_chars] for i in range(0, len(clean), max_chars)]
+
+    lines = []
+    current = ""
     for word in words:
-        if line_index < max_lines - 1 and lines[line_index] and len(lines[line_index]) + 1 + len(word) > target:
-            line_index += 1
-        sep = " " if lines[line_index] else ""
-        lines[line_index] += sep + word
-    return "\n".join(line for line in lines if line)
+        if len(word) > max_chars:
+            if current:
+                lines.append(current)
+                current = ""
+            lines.extend(word[i:i + max_chars] for i in range(0, len(word), max_chars))
+            continue
+        candidate = f"{current} {word}".strip()
+        if current and len(candidate) > max_chars:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
 
 
-def _srt_to_ass(src: Path, dst: Path, position: str, target: dict) -> Path:
+def _caption_pages(text: str, max_chars: int, max_lines: int = 2) -> list[str]:
+    lines = _caption_lines(text, max_chars)
+    pages = []
+    for index in range(0, len(lines), max_lines):
+        page = "\n".join(lines[index:index + max_lines]).strip()
+        if page:
+            pages.append(page)
+    return pages or [text.strip()]
+
+
+def _caption_page_weights(pages: list[str]) -> list[float]:
+    weights = [max(1, len(re.sub(r"\s+", "", page))) for page in pages]
+    total = float(sum(weights)) or 1.0
+    return [weight / total for weight in weights]
+
+
+def _srt_to_ass(src: Path, dst: Path, position: str, target: dict, size: str) -> Path:
     raw = src.read_text(encoding="utf-8-sig")
     blocks = re.split(r"\n\s*\n", raw.strip())
     align = {"top": 8, "middle": 2, "bottom": 2}.get(position, 2)
     base_margin = {"top": 360, "middle": 520, "bottom": 220}.get(position, 220)
     margin_v = max(80, int(round(base_margin * float(target["h"]) / 1920)))
-    font_size = max(28, int(round(44 * float(target["h"]) / 1920)))
+    profile = _caption_profile(size, target)
+    font_size = profile["font_size"]
     margin_lr = max(70, int(round(110 * float(target["w"]) / 1080)))
     style = (
         f"Style: Default,Arial,{font_size},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,"
-        "0,0,0,0,100,100,0,0,1,3,0,"
+        "-1,0,0,0,100,100,0,0,1,3,0,"
         f"{align},{margin_lr},{margin_lr},{margin_v},1"
     )
     lines = [
@@ -115,7 +174,7 @@ def _srt_to_ass(src: Path, dst: Path, position: str, target: dict) -> Path:
         "ScriptType: v4.00+",
         f"PlayResX: {target['w']}",
         f"PlayResY: {target['h']}",
-        "WrapStyle: 0",
+        "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
@@ -132,20 +191,31 @@ def _srt_to_ass(src: Path, dst: Path, position: str, target: dict) -> Path:
         if len(parts) < 3 or "-->" not in parts[1]:
             continue
         start, end = [p.strip() for p in parts[1].split("-->")]
-        text = _ass_text(_wrap_caption_text(" ".join(parts[2:])))
-        lines.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Default,,0,0,0,,{text}")
+        pages = _caption_pages(" ".join(parts[2:]), max_chars=profile["max_chars"], max_lines=profile["max_lines"])
+        start_seconds = _srt_seconds(start)
+        end_seconds = _srt_seconds(end)
+        duration = max(0.1, end_seconds - start_seconds)
+        page_weights = _caption_page_weights(pages)
+        cursor = start_seconds
+        for page_index, page in enumerate(pages):
+            page_start = cursor
+            page_end = end_seconds if page_index == len(pages) - 1 else cursor + duration * page_weights[page_index]
+            cursor = page_end
+            text = _ass_text(page)
+            lines.append(f"Dialogue: 0,{_ass_seconds(page_start)},{_ass_seconds(page_end)},Default,,0,0,0,,{text}")
     dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return dst
 
 
-def _subtitles_filter(jdir: Path, rel_path: str, position: str, target: dict) -> str:
+def _subtitles_filter(jdir: Path, rel_path: str, position: str, target: dict, size: str) -> str:
     """Build an ffmpeg subtitles filter for narration captions."""
     source = (jdir / rel_path).resolve()
     full = _srt_to_ass(
         source,
-        source.with_name(f"{source.stem}_{position}.ass"),
+        source.with_name(f"{source.stem}_{position}_{size}.ass"),
         position,
         target,
+        size,
     ).resolve()
     # ffmpeg filter paths need forward slashes and an escaped Windows drive colon.
     safe = str(full).replace("\\", "/").replace(":", "\\:")
@@ -252,7 +322,13 @@ def _postprocess_timeline(job: dict, jdir: Path, timeline: Path, script: dict) -
     base_filters = _dedupe_base_filters(opts, target) if opts.get("dedupe_enabled") else []
     subtitle = script.get("narration_subtitles")
     if subtitle:
-        base_filters.append(_subtitles_filter(jdir, subtitle, script.get("subtitle_position", "bottom"), target))
+        base_filters.append(_subtitles_filter(
+            jdir,
+            subtitle,
+            script.get("subtitle_position", "middle"),
+            target,
+            script.get("subtitle_size", "medium"),
+        ))
     text_filter = _text_overlay_filter(jdir, opts, target, float(script["total_duration"]))
     if text_filter:
         base_filters.append(text_filter)
@@ -363,7 +439,7 @@ def run(job: dict, jdir: Path) -> None:
     # 3) 混音导出:人声(时间轴自带) + BGM(循环+淡出)
     final = jdir / "output" / "final.mp4"
     duration = script["total_duration"]
-    bgm_vol = float(opts.get("bgm_volume", 0.8))
+    bgm_vol = float(opts.get("bgm_volume", 0.6))
     voice_vol = float(opts.get("voice_volume", 1.0))
     fade_start = max(0.0, duration - 2.0)
 
@@ -372,10 +448,9 @@ def run(job: dict, jdir: Path) -> None:
         # Narration-first mix: normalize voice loudness, duck BGM only while
         # narration is present, then limit the final mix to avoid clipping.
         mix = (
-            f"[1:a]volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11,asplit=2[na_mix][na_sc];"
+            f"[1:a]volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11[na];"
             f"[2:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[ba][na_sc]sidechaincompress=threshold=0.03:ratio=6:attack=300:release=800:makeup=1[ducked];"
-            "[na_mix][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
         )
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
@@ -396,10 +471,9 @@ def run(job: dict, jdir: Path) -> None:
         # Plot/highlight mix: normalize dialogue and BGM separately, then duck
         # BGM only when original dialogue/vocals are present.
         mix = (
-            f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},asplit=2[va_mix][va_sc];"
+            f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[va];"
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[ba][va_sc]sidechaincompress=threshold=0.035:ratio=5:attack=250:release=900:makeup=1[ducked];"
-            "[va_mix][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
         )
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),

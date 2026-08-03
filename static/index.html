@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunCut 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=35">
+  <link rel="stylesheet" href="/static/style.css?v=41">
 </head>
 <body>
   <header class="app-header">
@@ -135,7 +135,7 @@
               </select>
             </label>
             <label>BGM 音量
-              <input type="number" name="bgm_volume" value="0.8" min="0" max="2" step="0.1">
+              <input type="number" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
             </label>
             <label>人声音量
               <input type="number" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
@@ -204,11 +204,29 @@
             </label>
             <label>字幕位置
               <select name="narration_subtitle_position">
+                <option value="middle" selected>中下</option>
                 <option value="bottom">底部</option>
-                <option value="middle">中下</option>
                 <option value="top">中上</option>
               </select>
             </label>
+            <label>字幕大小
+              <select name="narration_subtitle_size">
+                <option value="small">小</option>
+                <option value="medium" selected>标准</option>
+                <option value="large">大</option>
+              </select>
+            </label>
+            <div class="subtitle-preview-panel" id="subtitle-preview-panel">
+              <div class="subtitle-preview-head">
+                <strong>字幕样式预览</strong>
+                <span>仅用于预览样式，不会出现在成片中</span>
+              </div>
+              <div class="subtitle-preview-frame" id="subtitle-preview-frame" data-position="middle" data-size="medium" data-orientation="portrait">
+                <div class="subtitle-preview-text">
+                  This is a sample narration subtitle for previewing size, line breaks, and position.
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -448,6 +466,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=48"></script>
 </body>
 </html>

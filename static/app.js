@@ -251,6 +251,12 @@ const MODE_COPY = {
   },
 };
 
+const SUBTITLE_PREVIEW_SAMPLES = {
+  small: "Subtitle preview sample text for checking line breaks and position display.",
+  medium: "Subtitle preview sample text for checking line breaks and position.",
+  large: "Subtitle preview sample text for checking line breaks.",
+};
+
 function currentMode() {
   return document.querySelector('input[name="mode"]:checked').value;
 }
@@ -314,6 +320,46 @@ function updateVoiceOptions() {
     .join("");
 }
 
+function wrapSubtitlePreviewText(text, size) {
+  const maxChars = { small: 28, medium: 22, large: 18 }[size] || 22;
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const words = clean.split(" ");
+  if (words.length <= 1) {
+    return `${clean.slice(0, maxChars)}\n${clean.slice(maxChars)}`;
+  }
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    const candidate = `${current} ${word}`.trim();
+    if (current && candidate.length > maxChars) {
+      lines.push(current);
+      current = word;
+      if (lines.length === 3) break;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current && lines.length < 3) lines.push(current);
+  return lines.join("\n");
+}
+
+function updateSubtitlePreview() {
+  const form = $("#job-form");
+  const frame = $("#subtitle-preview-frame");
+  if (!form || !frame) return;
+  const position = form.narration_subtitle_position?.value || "middle";
+  const size = form.narration_subtitle_size?.value || "medium";
+  const orientation = form.orientation?.value || "portrait";
+  frame.dataset.position = position;
+  frame.dataset.size = size;
+  frame.dataset.orientation = orientation;
+  const text = frame.querySelector(".subtitle-preview-text");
+  if (text) {
+    text.textContent = wrapSubtitlePreviewText(SUBTITLE_PREVIEW_SAMPLES[size] || SUBTITLE_PREVIEW_SAMPLES.medium, size);
+  }
+}
+
 function applyMode() {
   const mode = currentMode();
   const plot = mode === "plot";
@@ -336,6 +382,7 @@ function applyMode() {
     $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
   }
   updateBillingPreview();
+  updateSubtitlePreview();
   applyBgmRecommendation();
 }
 
@@ -343,6 +390,9 @@ for (const radio of document.querySelectorAll('input[name="mode"]')) {
   radio.addEventListener("change", applyMode);
 }
 $("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
+$("#job-form").narration_subtitle_position?.addEventListener("change", updateSubtitlePreview);
+$("#job-form").narration_subtitle_size?.addEventListener("change", updateSubtitlePreview);
+$("#job-form").orientation?.addEventListener("change", updateSubtitlePreview);
 $("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
 $("#job-form").narration_style?.addEventListener("change", applyBgmRecommendation);
 
@@ -780,7 +830,8 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("narration_perspective", form.narration_perspective?.value || "third_person");
   fd.append("narrator_voice", form.narrator_voice?.value || "qwen_neil");
   fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
-  fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "bottom");
+  fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "middle");
+  fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");
   fd.append("keep_vocals", form.keep_vocals.checked);
   fd.append("enable_asr", form.enable_asr.checked);
   fd.append("mask_enabled", form.mask_enabled.checked);

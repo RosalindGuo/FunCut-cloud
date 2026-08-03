@@ -188,7 +188,7 @@ async def create_job(
     mask_enabled: bool = Form(False),
     mask_x: float = Form(10), mask_y: float = Form(78),
     mask_w: float = Form(80), mask_h: float = Form(14),
-    bgm_volume: float = Form(0.8),
+    bgm_volume: float = Form(0.6),
     voice_volume: float = Form(1.0),
     subtitle_language: str = Form("en"),
     audio_language: str = Form("zh"),
@@ -197,7 +197,8 @@ async def create_job(
     narration_perspective: str = Form("third_person"),
     narrator_voice: str = Form("qwen_neil"),
     generate_narration_subtitles: bool = Form(True),
-    narration_subtitle_position: str = Form("bottom"),
+    narration_subtitle_position: str = Form("middle"),
+    narration_subtitle_size: str = Form("medium"),
     dedupe_enabled: bool = Form(False),
     dedupe_frame_sample: str = Form("off"),
     dedupe_mirror: bool = Form(False),
@@ -267,7 +268,12 @@ async def create_job(
         "narration_subtitle_position": (
             narration_subtitle_position
             if narration_subtitle_position in ("bottom", "middle", "top")
-            else "bottom"
+            else "middle"
+        ),
+        "narration_subtitle_size": (
+            narration_subtitle_size
+            if narration_subtitle_size in ("small", "medium", "large")
+            else "medium"
         ),
         "dedupe_enabled": dedupe_enabled,
         "dedupe_frame_sample": (
