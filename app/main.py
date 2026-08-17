@@ -403,9 +403,9 @@ def list_voices():
     voices = []
     for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "pt-PT", "ru-RU", "de-DE", "zh-CN"):
         voices.extend([
-            {"id": "voice_expressive", "name": "通用剧情旁白", "language": language, "provider": "zhuque"},
+            {"id": "voice_expressive", "name": "通用剧情男声", "language": language, "provider": "zhuque"},
             {"id": "voice_magnetic", "name": "悬疑磁性男声", "language": language, "provider": "zhuque"},
-            {"id": "voice_storyteller", "name": "沉浸剧情讲述", "language": language, "provider": "zhuque"},
+            {"id": "voice_storyteller", "name": "沉浸剧情男声", "language": language, "provider": "zhuque"},
             {"id": "voice_compelling_lady", "name": "清晰质感女声", "language": language, "provider": "zhuque"},
             {"id": "voice_confident_woman", "name": "强势剧情女声", "language": language, "provider": "zhuque"},
             {"id": "voice_graceful_lady", "name": "成熟优雅女声", "language": language, "provider": "zhuque"},

@@ -225,9 +225,9 @@ function closeCreditsModal() {
 }
 
 const NARRATION_VOICE_OPTIONS = [
-  ["voice_expressive", "通用剧情旁白"],
+  ["voice_expressive", "通用剧情男声"],
   ["voice_magnetic", "悬疑磁性男声"],
-  ["voice_storyteller", "沉浸剧情讲述"],
+  ["voice_storyteller", "沉浸剧情男声"],
   ["voice_compelling_lady", "清晰质感女声"],
   ["voice_confident_woman", "强势剧情女声"],
   ["voice_graceful_lady", "成熟优雅女声"],
