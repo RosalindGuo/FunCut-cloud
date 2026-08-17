@@ -120,7 +120,7 @@ def _run_zhuque_audio_process(src_audio: Path, dst: Path, job_id: str, index: in
     bucket, _bucket_name, _region = _aliyun_bucket()
     ts = int(time.time())
     prefix = f"clipflow-zhuque-audio/{job_id}/{index}-{ts}"
-    input_key = f"{prefix}/input.mp3"
+    input_key = f"{prefix}/input{src_audio.suffix.lower()}"
     try:
         bucket.put_object_from_file(input_key, str(src_audio))
         signed_url = bucket.sign_url("GET", input_key, settings.zhuque.timeout + 600)
@@ -157,16 +157,22 @@ def run(job: dict, jdir: Path) -> None:
     provider = "zhuque" if use_zhuque else "aliyun"
 
     def process_one(i: int, media: dict) -> tuple[str, str]:
-        src_mp3 = work / f"sep_src_{i}.mp3"
-        ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ar", "44100",
-                         "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", str(src_mp3)],
-                        desc="extract audio for vocal separation")
         if use_zhuque:
+            src_audio = work / f"sep_src_{i}.wav"
+            ffmpeg_util.run([
+                "-i", str(jdir / media["path"]), "-vn", "-ar", "44100", "-ac", "2",
+                "-c:a", "pcm_s16le", str(src_audio),
+            ], desc="extract lossless audio for vocal separation")
             dst = work / f"vocals_{i}.wav"
-            _run_zhuque_audio_process(src_mp3, dst, job["id"], i)
+            _run_zhuque_audio_process(src_audio, dst, job["id"], i)
         else:
+            src_audio = work / f"sep_src_{i}.mp3"
+            ffmpeg_util.run([
+                "-i", str(jdir / media["path"]), "-vn", "-ar", "44100", "-ac", "2",
+                "-c:a", "libmp3lame", "-b:a", "128k", str(src_audio),
+            ], desc="extract audio for vocal separation")
             dst = work / f"vocals_{i}.mp3"
-            _run_aliyun_music_demix(src_mp3, dst, job["id"], i)
+            _run_aliyun_music_demix(src_audio, dst, job["id"], i)
         return str(i), f"work/{dst.name}"
 
     total = len(with_audio)

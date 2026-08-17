@@ -48,6 +48,7 @@ def _mask_filter(opts: dict, scale: str) -> str:
 
 
 AAC = ["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]
+INTERMEDIATE_AUDIO = ["-c:a", "alac", "-ar", "44100", "-ac", "2"]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
@@ -350,7 +351,7 @@ def _postprocess_timeline(job: dict, jdir: Path, timeline: Path, script: dict) -
     else:
         vf = ",".join(base_filters) if base_filters else "null"
         args += ["-vf", vf, "-map", "0:v", "-map", "0:a?"]
-    args += [*_x264_args(), *AAC, "-t", f"{script['total_duration']:.3f}", str(out)]
+    args += [*_x264_args(), *INTERMEDIATE_AUDIO, "-t", f"{script['total_duration']:.3f}", str(out)]
     ffmpeg_util.run(args, desc="去重视觉处理")
     return out
 
@@ -414,7 +415,7 @@ def run(job: dict, jdir: Path) -> None:
                 # 显式 -map 会关闭自动流选择,必须把视频流也映射上
                 args += ["-map", "0:v"]
         if with_audio:
-            args += ["-map", f"{audio_input}:a", *AAC]
+            args += ["-map", f"{audio_input}:a", *INTERMEDIATE_AUDIO]
         else:
             args += ["-an"]
         args += [*_x264_args(), str(out)]
@@ -450,7 +451,7 @@ def run(job: dict, jdir: Path) -> None:
         mix = (
             f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[na];"
             f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
         )
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
@@ -463,17 +464,18 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.95",
+             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.891",
              *AAC, "-shortest", str(final)],
             desc="解说响度优化导出",
         )
     elif script.get("bgm") and with_audio and script.get("mode") == "plot":
-        # Plot/highlight mix: normalize dialogue and BGM separately, then duck
-        # BGM only when original dialogue/vocals are present.
+        # Plot/highlight mix: gently control dialogue dynamics, keep BGM stable,
+        # and leave 1 dB of true-peak headroom in the final output.
         mix = (
-            f"[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[va];"
+            f"[0:a]acompressor=threshold=-24dB:ratio=2:attack=20:release=250:makeup=1.2,"
+            f"loudnorm=I=-16:TP=-1.5:LRA=8,volume={voice_vol}[va];"
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
         )
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
@@ -482,9 +484,12 @@ def run(job: dict, jdir: Path) -> None:
             desc="高光剧情响度优化混音导出",
         )
     elif script.get("bgm") and with_audio:
-        mix = (f"[0:a]volume={voice_vol}[va];"
-               f"[1:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-               f"[va][ba]amix=inputs=2:duration=first:normalize=0[aout]")
+        mix = (
+            f"[0:a]acompressor=threshold=-24dB:ratio=2:attack=20:release=250:makeup=1.2,"
+            f"loudnorm=I=-16:TP=-1.5:LRA=8,volume={voice_vol}[va];"
+            f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
+        )
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
@@ -495,12 +500,19 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2",
+             "-af", f"loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},"
+                    f"afade=t=out:st={fade_start:.2f}:d=2,alimiter=limit=0.891",
              *AAC, "-shortest", str(final)],
             desc="混入 BGM 导出",
         )
     else:
-        ffmpeg_util.run(["-i", str(timeline), "-c", "copy", str(final)], desc="导出成品")
+        if with_audio:
+            ffmpeg_util.run(
+                ["-i", str(timeline), "-map", "0:v", "-map", "0:a", "-c:v", "copy", *AAC, str(final)],
+                desc="导出成品",
+            )
+        else:
+            ffmpeg_util.run(["-i", str(timeline), "-c", "copy", str(final)], desc="导出成品")
 
     info = ffmpeg_util.probe(final)
     if info["duration"] <= 0:
