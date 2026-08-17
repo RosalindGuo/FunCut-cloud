@@ -9,6 +9,7 @@ import requests
 
 from .. import ffmpeg_util, jobstore
 from ..config import settings
+from . import zhuque_client
 
 
 VOICE_PRESETS = {
@@ -73,6 +74,27 @@ LANGUAGE_TYPES = {
     "zh-CN": "Chinese",
 }
 
+ZHUQUE_LANGUAGE_CODES = {
+    "en-US": "en",
+    "es-ES": "es",
+    "ja-JP": "ja",
+    "ko-KR": "ko",
+    "fr-FR": "fr",
+    "pt-PT": "pt",
+    "ru-RU": "ru",
+    "de-DE": "de",
+    "zh-CN": "zh",
+}
+
+ZHUQUE_VOICE_PRESETS = {
+    "qwen_jennifer": "English_CalmWoman",
+    "qwen_aiden": "English_Trustworth_Man",
+    "qwen_neil": "English_expressive_narrator",
+    "qwen_ryan": "English_magnetic_voiced_man",
+    "qwen_katerina": "English_Graceful_Lady",
+    "qwen_elias": "English_compelling_lady1",
+}
+
 QWEN3_TTS_SUPPORTED = {"Chinese", "English", "German", "Portuguese", "Spanish", "Japanese", "Korean", "French", "Russian"}
 ALIYUN_TTS_TIMEOUT = 240
 ALIYUN_TTS_RETRIES = 2
@@ -98,7 +120,7 @@ LANGUAGE_INSTRUCTIONS = {
     "Portuguese": "Use clear neutral Portuguese pacing and smooth sentence flow.",
     "Russian": "Use clear neutral Russian pacing and smooth sentence flow.",
     "German": "Use clear neutral German pacing and smooth sentence flow.",
-    "Chinese": "使用清晰稳定的短剧解说旁白风格，语速适中，情绪克制。",
+    "Chinese": "Use clear, stable Chinese narration with moderate pace and controlled emotion.",
 }
 
 
@@ -230,7 +252,102 @@ def _synthesize_aliyun_qwen(text: str, language: str, voice: str, out: Path, job
     }
 
 
+def _find_audio_url(value) -> str:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("http://") or stripped.startswith("https://"):
+            return stripped
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            return ""
+        return _find_audio_url(parsed)
+    if isinstance(value, list):
+        for item in value:
+            found = _find_audio_url(item)
+            if found:
+                return found
+        return ""
+    if isinstance(value, dict):
+        for key in ("audio_url", "url", "audio", "file_url", "download_url"):
+            found = _find_audio_url(value.get(key))
+            if found:
+                return found
+        for key in ("audios", "extra", "result", "data", "output"):
+            found = _find_audio_url(value.get(key))
+            if found:
+                return found
+    return ""
+
+
+def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job: dict) -> dict:
+    task_code = settings.zhuque.tts_task_code
+    if not zhuque_client.configured(task_code):
+        raise RuntimeError("缺少朱雀 TTS 配置: ZHUQUE_TTS_TASK_CODE / ZHUQUE_BASE_URL / ZHUQUE_STREAM_ID")
+
+    voice_name = voice or settings.tts.default_voice
+    voice_id = ZHUQUE_VOICE_PRESETS.get(voice_name, "English_expressive_narrator")
+    gender = "女" if voice_id in {
+        "English_CalmWoman",
+        "English_Graceful_Lady",
+        "English_compelling_lady1",
+    } else "男"
+    result = zhuque_client.call_audio_task(
+        task_code,
+        text,
+        speed="1.0",
+        voice_id=voice_id,
+        vol="1.0",
+        text_lang=ZHUQUE_LANGUAGE_CODES.get(language, "en"),
+        gender=gender,
+        emo_vec="calm",
+        pitch_rate=0,
+        output_audio_format="mp3",
+        extra_json={"funcut_language": language, "funcut_voice_preset": voice_name},
+    )
+    audio_url = _find_audio_url(result)
+    if not audio_url:
+        raise RuntimeError(f"Zhuque TTS 未返回音频 URL: {json.dumps(result, ensure_ascii=False)[:500]}")
+
+    audio_resp = requests.get(audio_url, timeout=settings.zhuque.timeout)
+    if audio_resp.status_code >= 400:
+        raise RuntimeError(f"Zhuque TTS 音频下载失败: HTTP {audio_resp.status_code}")
+
+    suffix = ".mp3"
+    content_type = (audio_resp.headers.get("Content-Type") or "").lower()
+    if "wav" in content_type or audio_url.lower().split("?")[0].endswith(".wav"):
+        suffix = ".wav"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(audio_resp.content)
+        tmp_path = Path(tmp.name)
+    try:
+        ffmpeg_util.run(
+            ["-i", str(tmp_path), "-vn", "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", str(out)],
+            desc="朱雀 TTS 音频转码",
+        )
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return {
+        "provider": "zhuque",
+        "model": "speech2.8-hd",
+        "task_code": task_code,
+        "voice": voice_name,
+        "voice_id": voice_id,
+        "language": language,
+        "characters": len(text),
+        "audio_duration": result.get("audio_duration"),
+        "audio_size_mb": result.get("audio_size_mb"),
+        "task_no": result.get("task_no", ""),
+    }
+
+
 def _synthesize(text: str, language: str, voice_id: str, out: Path, job: dict) -> dict:
+    if settings.tts.provider.lower() == "zhuque":
+        return _synthesize_zhuque_tts(text, language, voice_id, out, job)
     return _synthesize_aliyun_qwen(text, language, voice_id, out, job)
 
 
@@ -273,18 +390,21 @@ def _write_srt(lines: list[dict], out: Path, language: str) -> None:
 
 
 def run(job: dict, jdir: Path) -> None:
-    provider = "aliyun"
-    if not _dashscope_key():
+    provider = settings.tts.provider.lower() or "aliyun"
+    if provider == "zhuque":
+        if not zhuque_client.configured(settings.zhuque.tts_task_code):
+            raise RuntimeError("缺少朱雀 TTS 配置，无法生成配音")
+    elif not _dashscope_key():
         raise RuntimeError("缺少阿里云百炼 API Key，无法测试阿里 TTS")
 
     plan_path = job["artifacts"].get("narration_script")
     if not plan_path:
-        raise RuntimeError("缺少对应语言解说稿")
+        raise RuntimeError("missing narration script artifact")
     plan = json.loads((jdir / plan_path).read_text(encoding="utf-8"))
     language = str(plan.get("language") or job["options"].get("target_narration_language") or "en-US")
     lines = plan.get("lines") or []
     if not lines:
-        raise RuntimeError("对应语言解说稿为空")
+        raise RuntimeError("narration script is empty")
 
     work = jdir / "work"
     voice_id = _voice_id(job)
@@ -343,13 +463,14 @@ def run(job: dict, jdir: Path) -> None:
         settings.tts.aliyun_model
     )
     plan["tts_config_provider"] = settings.tts.provider
-    plan["tts_config_model"] = settings.tts.aliyun_model
+    plan["tts_config_model"] = "speech2.8-hd" if provider == "zhuque" else settings.tts.aliyun_model
     plan["tts_requests"] = len(tts_meta)
     plan["tts_characters"] = sum(int(item.get("characters") or 0) for item in tts_meta)
     plan["tts_meta"] = tts_meta
-    jobstore.add_usage(job, "aliyun_tts_requests", plan["tts_requests"])
-    jobstore.add_usage(job, "aliyun_tts_characters", plan["tts_characters"])
-    jobstore.add_usage(job, "aliyun_tts_audio_seconds", plan["audio_duration"])
+    usage_prefix = "zhuque_tts" if provider == "zhuque" else "aliyun_tts"
+    jobstore.add_usage(job, f"{usage_prefix}_requests", plan["tts_requests"])
+    jobstore.add_usage(job, f"{usage_prefix}_characters", plan["tts_characters"])
+    jobstore.add_usage(job, f"{usage_prefix}_audio_seconds", plan["audio_duration"])
     out_json = work / "narration_tts.json"
     out_json.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 

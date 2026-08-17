@@ -5,14 +5,35 @@ storage_dir = "storage"
 port = 8000
 
 [llm]
+provider = "dashscope"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key = ""
-model = "qwen-plus"
+model = "qwen3.5-omni-plus"
 max_tokens = 8192
 timeout = 180
 
+[zhuque]
+enabled = false
+base_url = ""
+system = "phoenix"
+system_id = "phoenix"
+stream_id = "aB3kP9xQ7Lm2Zr8T1c"
+auth_id = "-1"
+timeout = 180
+poll_interval = 2.0
+narration_task_code = "P_7tLkDmWcc16"
+highlight_task_code = "P_Z1USJUrTO3t"
+tts_task_code = "P_0JUbWk1tunc"
+audio_process_enabled = false
+
+[asr]
+provider = "dashscope"
+base_url = ""
+timeout = 600
+
 [tts]
 provider = "aliyun"
+# Set provider to "zhuque" when the Zhuque audio task is enabled.
 api_key = ""
 model = "eleven_multilingual_v2"
 default_voice = "qwen_jennifer"

@@ -9,11 +9,35 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass
 class LLMSettings:
+    provider: str = "dashscope"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     api_key: str = ""
-    model: str = "qwen-plus"
+    model: str = "qwen3.5-omni-plus"
     max_tokens: int = 8192
     timeout: int = 180
+
+
+@dataclass
+class ZhuqueSettings:
+    enabled: bool = False
+    base_url: str = ""
+    system: str = "phoenix"
+    system_id: str = "phoenix"
+    stream_id: str = ""
+    auth_id: str = "-1"
+    timeout: int = 180
+    poll_interval: float = 2.0
+    narration_task_code: str = ""
+    highlight_task_code: str = ""
+    tts_task_code: str = ""
+    audio_process_enabled: bool = False
+
+
+@dataclass
+class ASRSettings:
+    provider: str = "dashscope"
+    base_url: str = ""
+    timeout: int = 600
 
 
 @dataclass
@@ -41,6 +65,8 @@ class Settings:
     storage_dir: str = "storage"
     port: int = 8000
     llm: LLMSettings = field(default_factory=LLMSettings)
+    zhuque: ZhuqueSettings = field(default_factory=ZhuqueSettings)
+    asr: ASRSettings = field(default_factory=ASRSettings)
     tts: TTSSettings = field(default_factory=TTSSettings)
     aliyun_ims: AliyunIMSSettings = field(default_factory=AliyunIMSSettings)
 
@@ -63,6 +89,8 @@ def _load() -> Settings:
         data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
     app = data.get("app", {})
     llm = data.get("llm", {})
+    zhuque = data.get("zhuque", {})
+    asr = data.get("asr", {})
     tts = data.get("tts", {})
     aliyun_ims = data.get("aliyun_ims", {})
     env = os.environ
@@ -72,11 +100,31 @@ def _load() -> Settings:
         storage_dir=str(env.get("STORAGE_DIR", app.get("storage_dir", "storage"))),
         port=int(env.get("PORT", app.get("port", 8000))),
         llm=LLMSettings(
+            provider=str(env.get("LLM_PROVIDER", llm.get("provider", LLMSettings.provider))).strip(),
             base_url=str(env.get("LLM_BASE_URL", llm.get("base_url", LLMSettings.base_url))).strip().rstrip("/"),
             api_key=str(env.get("LLM_API_KEY", llm.get("api_key", ""))).strip(),
             model=str(env.get("LLM_MODEL", llm.get("model", LLMSettings.model))).strip(),
             max_tokens=int(env.get("LLM_MAX_TOKENS", llm.get("max_tokens", LLMSettings.max_tokens))),
             timeout=int(env.get("LLM_TIMEOUT", llm.get("timeout", LLMSettings.timeout))),
+        ),
+        zhuque=ZhuqueSettings(
+            enabled=str(env.get("ZHUQUE_ENABLED", zhuque.get("enabled", ZhuqueSettings.enabled))).lower() in {"1", "true", "yes", "on"},
+            base_url=str(env.get("ZHUQUE_BASE_URL", zhuque.get("base_url", ""))).strip().rstrip("/"),
+            system=str(env.get("ZHUQUE_SYSTEM", zhuque.get("system", ZhuqueSettings.system))).strip(),
+            system_id=str(env.get("ZHUQUE_SYSTEM_ID", zhuque.get("system_id", ZhuqueSettings.system_id))).strip(),
+            stream_id=str(env.get("ZHUQUE_STREAM_ID", zhuque.get("stream_id", ""))).strip(),
+            auth_id=str(env.get("ZHUQUE_AUTH_ID", zhuque.get("auth_id", ZhuqueSettings.auth_id))).strip(),
+            timeout=int(env.get("ZHUQUE_TIMEOUT", zhuque.get("timeout", ZhuqueSettings.timeout))),
+            poll_interval=float(env.get("ZHUQUE_POLL_INTERVAL", zhuque.get("poll_interval", ZhuqueSettings.poll_interval))),
+            narration_task_code=str(env.get("ZHUQUE_NARRATION_TASK_CODE", zhuque.get("narration_task_code", ""))).strip(),
+            highlight_task_code=str(env.get("ZHUQUE_HIGHLIGHT_TASK_CODE", zhuque.get("highlight_task_code", ""))).strip(),
+            tts_task_code=str(env.get("ZHUQUE_TTS_TASK_CODE", zhuque.get("tts_task_code", ""))).strip(),
+            audio_process_enabled=str(env.get("ZHUQUE_AUDIO_PROCESS_ENABLED", zhuque.get("audio_process_enabled", ZhuqueSettings.audio_process_enabled))).lower() in {"1", "true", "yes", "on"},
+        ),
+        asr=ASRSettings(
+            provider=str(env.get("ASR_PROVIDER", asr.get("provider", ASRSettings.provider))).strip().lower(),
+            base_url=str(env.get("ASR_BASE_URL", asr.get("base_url", ""))).strip().rstrip("/"),
+            timeout=int(env.get("ASR_TIMEOUT", asr.get("timeout", ASRSettings.timeout))),
         ),
         tts=TTSSettings(
             provider=str(env.get("TTS_PROVIDER", tts.get("provider", TTSSettings.provider))).strip(),

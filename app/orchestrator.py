@@ -34,6 +34,12 @@ _STAGE_FUNCS = {
 }
 
 
+def _asr_ready() -> bool:
+    return bool(settings.dashscope_api_key) or (
+        settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
+    )
+
+
 def submit(job_id: str) -> None:
     _queue.put(job_id)
 
@@ -95,8 +101,8 @@ def _run_job(job_id: str) -> None:
             if mode != "plot" and not job["options"].get("enable_asr"):
                 jobstore.set_stage(job, stage_name, "skipped", "未启用")
                 continue
-            if not settings.dashscope_api_key:
-                jobstore.set_stage(job, stage_name, "skipped", "未配置 API Key")
+            if not _asr_ready():
+                jobstore.set_stage(job, stage_name, "skipped", "未配置字幕识别服务")
                 continue
         # 未开启人声保留或未配置 token 时跳过人声分离
         if stage_name == "separate":

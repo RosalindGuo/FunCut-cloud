@@ -16,15 +16,41 @@ port = 8000
 [llm]
 # 文本 LLM(剧情理解用),OpenAI 兼容接口;默认阿里云百炼
 # api_key 通常与上面的 dashscope_api_key 相同
+provider = "dashscope"  # dashscope / zhuque
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 api_key = ""
-model = "qwen-plus"
-max_tokens = 8192   # qwen-plus 上限 32768,勿超
+model = "qwen3.5-omni-plus"
+max_tokens = 8192   # qwen3.5-omni-plus 测试默认值
 timeout = 180
+
+[zhuque]
+# 公司朱雀 AI 网关。enabled=true 且任务 code/网关信息配置完整时,
+# 短剧解说文案和高光剧情混剪会优先走朱雀任务;未配置时自动回退到 [llm] 直连。
+enabled = false
+base_url = ""
+system = "phoenix"
+system_id = "phoenix"
+stream_id = "aB3kP9xQ7Lm2Zr8T1c"
+auth_id = "-1"
+timeout = 180
+poll_interval = 2.0
+narration_task_code = "P_7tLkDmWcc16"
+highlight_task_code = "P_Z1USJUrTO3t"
+tts_task_code = "P_0JUbWk1tunc"
+audio_process_enabled = false
+
+[asr]
+# 字幕识别提供方:
+# dashscope = 阿里云百炼 fun-asr
+# funasr_server = 公司服务器自部署 FunASR HTTP 服务
+provider = "dashscope"
+base_url = ""
+timeout = 600
 
 [tts]
 # 阿里云百炼 Qwen TTS；api_key 通常与 dashscope_api_key 相同
 provider = "aliyun"
+# provider = "zhuque" 时会调用 [zhuque].tts_task_code
 api_key = ""
 model = "eleven_multilingual_v2"
 default_voice = "qwen_jennifer"

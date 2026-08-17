@@ -121,6 +121,27 @@ def _result_to_srt(result_json: dict) -> str:
     return "\n".join(blocks)
 
 
+def _use_funasr_server() -> bool:
+    return settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
+
+
+def _transcribe_funasr_server(local_audio: Path) -> str:
+    url = f"{settings.asr.base_url}/transcribe"
+    with open(local_audio, "rb") as fh:
+        resp = HTTP.post(
+            url,
+            files={"file": (local_audio.name, fh, "audio/mp4")},
+            timeout=settings.asr.timeout,
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"FunASR 服务 {resp.status_code}: {resp.text[:300]}")
+    data = resp.json() or {}
+    srt_text = str(data.get("srt") or "").strip()
+    if not srt_text:
+        raise RuntimeError(f"FunASR 服务未返回字幕内容: {str(data)[:300]}")
+    return srt_text
+
+
 def _is_retryable_error(exc: Exception) -> bool:
     if isinstance(exc, (
         requests.Timeout,
@@ -170,14 +191,17 @@ def _transcribe_with_retry(job: dict, local_audio: Path, video_index: int, total
                 if attempt == 0 else f"重新识别字幕 {video_index + 1}/{total}"
             )
             jobstore.save(job)
-            oss_url = _upload(_get_policy(), local_audio)
-            result = _poll(_submit(oss_url))
-            url = result.get("transcription_url")
-            if not url:
-                raise RuntimeError("转写结果缺少 transcription_url")
-            resp = HTTP.get(url, timeout=60)
-            resp.raise_for_status()
-            srt_text = _result_to_srt(resp.json())
+            if _use_funasr_server():
+                srt_text = _transcribe_funasr_server(local_audio)
+            else:
+                oss_url = _upload(_get_policy(), local_audio)
+                result = _poll(_submit(oss_url))
+                url = result.get("transcription_url")
+                if not url:
+                    raise RuntimeError("转写结果缺少 transcription_url")
+                resp = HTTP.get(url, timeout=60)
+                resp.raise_for_status()
+                srt_text = _result_to_srt(resp.json())
             srt_file.write_text(srt_text, encoding="utf-8")
             return f"work/{srt_file.name}"
         except Exception as exc:
@@ -204,7 +228,8 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ac", "1",
                          "-ar", "16000", "-c:a", "aac", "-b:a", "48k", str(m4a)],
                         desc="提取转写音频")
-        jobstore.add_usage(job, "aliyun_asr_audio_seconds", float(media.get("duration") or 0))
-        jobstore.add_usage(job, "aliyun_asr_requests", 1)
+        usage_prefix = "funasr_server" if _use_funasr_server() else "aliyun_asr"
+        jobstore.add_usage(job, f"{usage_prefix}_audio_seconds", float(media.get("duration") or 0))
+        jobstore.add_usage(job, f"{usage_prefix}_requests", 1)
         srt_map[str(i)] = _transcribe_with_retry(job, m4a, i, total)
     job["artifacts"]["subtitles"] = srt_map

@@ -1,48 +1,56 @@
-"""阶段:剧情理解(plot 模式)—— 文本 LLM 读全部字幕,选出钩子与高光剧情片段。
-
-输入:subtitles 阶段产出的各视频 SRT
-输出:work/plot.json
-  { "plot_summary": "...",
-    "hook": {"video": 0, "start": 61.2, "end": 64.0, "reason": "..."},
-    "segments": [{"video": 1, "start": 12.0, "end": 18.5, "reason": "..."}] }
-
-调用 OpenAI 兼容接口(默认阿里云百炼 qwen),带输出校验与重试。
-"""
+"""Plot-mode story analysis."""
 import json
 import re
 from pathlib import Path
 
 import requests
 
+from .. import jobstore
 from ..config import settings
+from . import zhuque_client
+from .llm_json import parse_json_object
 
 MAX_RETRIES = 2
 HOOK_MAX = 3.0
 MIN_SEG = 1.5
+MAX_CANDIDATES_PER_VIDEO = 6
+MAX_FALLBACK_VIDEOS = 3
 
-PROMPT_TEMPLATE = """你是一名短剧爆款混剪师。下面是若干集短剧的对白字幕(带视频编号和时间码,单位秒)。
+PROMPT_TEMPLATE = """You are an expert short-drama highlight editor.
 
-你的任务:剪出一支约 {target} 秒、无需解说就能看懂的高光剧情混剪。要求:
-1. 选 1 个"钩子":全剧最有爆点的瞬间(冲突爆发/身份反转/高能台词),时长不超过 3 秒,将放在成片开头吸引观众
-2. 选若干"剧情片段":按叙事逻辑排序(可跨集重排,但观众必须能看懂前因后果)
-3. 每个剧情片段必须是 3~10 秒的完整场景(包含连续多句对话及其间隙),严禁选取孤零零的单句碎片;相邻字幕之间的自然停顿也算在场景内,可以把 start 提前到上一句结束、end 延后到下一句开始,让画面有呼吸感
-4. 剧情片段总时长尽量控制在 {target} 秒的 80%~110%,优先保留主线剧情,不要为了凑时长加入弱相关片段
-5. 切点必须落在字幕句子的边界上,绝不能把一句台词切成半句
-6. 每个片段给出简短的选取理由
+Below is subtitle dialogue with video indexes and source timestamps in seconds.
+Create a highlight edit around {target} seconds that can be understood without narration.
 
-只输出 JSON,格式如下,不要输出其他任何内容:
-{{"plot_summary": "一句话概括剧情",
- "hook": {{"video": 视频编号, "start": 开始秒, "end": 结束秒, "reason": "理由"}},
- "segments": [{{"video": 视频编号, "start": 开始秒, "end": 结束秒, "reason": "理由"}}]}}
+Rules:
+1. Output JSON only.
+2. Select one strong hook: conflict, reversal, identity reveal, emotional collapse, or cliffhanger. Hook must be no more than 3 seconds.
+3. Select story segments in narrative order. Segments may come from different videos, but the final edit must make sense.
+4. Each story segment should be a complete scene of 3-10 seconds when possible.
+5. Cut points must stay on subtitle sentence boundaries.
+6. Total story-segment duration should be close to {target} seconds, preferably 80%-110%.
+7. Do not jump backward inside the same video unless the segment is clearly a flashback.
 
-字幕内容:
-{subtitles}"""
+JSON format:
+{{
+  "plot_summary": "one sentence summary",
+  "hook": {{"video": 0, "start": 12.0, "end": 14.5, "reason": "why this is a hook"}},
+  "segments": [
+    {{"video": 0, "start": 15.0, "end": 22.0, "reason": "why this segment matters"}}
+  ]
+}}
+
+Subtitle timeline:
+{subtitles}
+"""
 
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
 
 
+def _sec(t: tuple[str, str, str, str]) -> float:
+    return int(t[0]) * 3600 + int(t[1]) * 60 + int(t[2]) + int(t[3]) / 1000
+
+
 def _srt_to_prompt_lines(srt_text: str, video_index: int) -> str:
-    """SRT → 紧凑的 [视频N 12.3-15.6] 台词 格式,省 token。"""
     lines = []
     blocks = re.split(r"\n\s*\n", srt_text.strip())
     for block in blocks:
@@ -52,19 +60,19 @@ def _srt_to_prompt_lines(srt_text: str, video_index: int) -> str:
         times = _SRT_TIME.findall(rows[1])
         if len(times) < 2:
             continue
-        def sec(t):
-            return int(t[0]) * 3600 + int(t[1]) * 60 + int(t[2]) + int(t[3]) / 1000
-        start, end = sec(times[0]), sec(times[1])
+        start, end = _sec(times[0]), _sec(times[1])
         text = " ".join(rows[2:])
-        lines.append(f"[视频{video_index} {start:.1f}-{end:.1f}] {text}")
+        lines.append(f"[video {video_index} {start:.1f}-{end:.1f}] {text}")
     return "\n".join(lines)
 
 
 def _call_llm(prompt: str) -> dict:
     resp = requests.post(
         f"{settings.llm.base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {settings.llm.api_key}",
-                 "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {settings.llm.api_key}",
+            "Content-Type": "application/json",
+        },
         json={
             "model": settings.llm.model,
             "messages": [{"role": "user", "content": prompt}],
@@ -80,51 +88,61 @@ def _call_llm(prompt: str) -> dict:
         except ValueError:
             detail = resp.text[:300]
         raise RuntimeError(f"LLM API {resp.status_code}: {detail}")
-    content = resp.json()["choices"][0]["message"]["content"]
-    return json.loads(content)
+    return parse_json_object(resp.json()["choices"][0]["message"]["content"])
+
+
+def _call_zhuque(target: float, subtitle_timeline: str) -> dict:
+    return zhuque_client.call_text_task(
+        settings.zhuque.highlight_task_code,
+        {
+            "target_duration_seconds": int(target),
+            "subtitle_timeline": "Use the subtitle timeline provided in the user prompt.",
+        },
+        prompt=subtitle_timeline,
+    )
 
 
 def _validate(plot: dict, media: list[dict], target: float) -> list[str]:
-    """返回问题列表,空列表表示合格。"""
     problems = []
     n = len(media)
 
-    def check_clip(clip: dict, name: str, max_len: float | None = None):
+    def check_clip(clip: dict, name: str, max_len: float | None = None) -> None:
         if not isinstance(clip, dict):
-            problems.append(f"{name} 不是对象")
+            problems.append(f"{name} is not an object")
             return
         vi = clip.get("video")
         if not isinstance(vi, int) or not (0 <= vi < n):
-            problems.append(f"{name}.video 编号无效: {vi!r}")
+            problems.append(f"{name}.video is invalid: {vi!r}")
             return
         try:
             start, end = float(clip["start"]), float(clip["end"])
         except (KeyError, TypeError, ValueError):
-            problems.append(f"{name} 缺少有效的 start/end")
+            problems.append(f"{name} has invalid start/end")
             return
-        duration = media[vi]["duration"]
+        duration = float(media[vi]["duration"])
         if not (0 <= start < end <= duration + 0.5):
-            problems.append(f"{name} 时间码越界: {start}-{end} (视频{vi}长{duration:.1f}s)")
+            problems.append(f"{name} time range is out of bounds: {start}-{end} / video {vi} {duration:.1f}s")
         if end - start < 0.5:
-            problems.append(f"{name} 过短: {end - start:.1f}s")
+            problems.append(f"{name} is too short: {end - start:.1f}s")
         if max_len and end - start > max_len + 0.51:
-            problems.append(f"{name} 超过 {max_len}s 上限: {end - start:.1f}s")
+            problems.append(f"{name} exceeds {max_len}s: {end - start:.1f}s")
 
     check_clip(plot.get("hook"), "hook", max_len=HOOK_MAX)
     segments = plot.get("segments")
     if not isinstance(segments, list) or not segments:
-        problems.append("segments 为空")
+        problems.append("segments is empty")
     else:
         for i, seg in enumerate(segments):
             check_clip(seg, f"segments[{i}]")
-        total = sum(float(s.get("end", 0)) - float(s.get("start", 0))
-                    for s in segments if isinstance(s, dict))
+        total = sum(
+            float(s.get("end", 0)) - float(s.get("start", 0))
+            for s in segments
+            if isinstance(s, dict)
+        )
         if total < target * 0.6:
-            problems.append(f"剧情片段总时长过短: {total:.1f}s,须达到目标 {target}s 的 80% 以上")
+            problems.append(f"story segments are too short: {total:.1f}s, target {target:.1f}s")
         if total > target * 1.15:
-            problems.append(
-                f"剧情片段总时长超标: {total:.1f}s,不得超过目标 {target}s 的 110%,请删减次要片段"
-            )
+            problems.append(f"story segments are too long: {total:.1f}s, target {target:.1f}s")
     return problems
 
 
@@ -137,20 +155,16 @@ def _normalize_clip(clip: dict) -> dict:
 
 
 def _normalize_plot(plot: dict) -> tuple[dict, str]:
-    """Coerce LLM JSON scalar types before validation and rendering."""
     fixed = dict(plot)
     changed = False
-
     hook = fixed.get("hook")
     if isinstance(hook, dict):
         try:
             normalized = _normalize_clip(hook)
-            if normalized != hook:
-                changed = True
+            changed = changed or normalized != hook
             fixed["hook"] = normalized
         except (KeyError, TypeError, ValueError):
             pass
-
     segments = fixed.get("segments")
     if isinstance(segments, list):
         normalized_segments = []
@@ -160,18 +174,54 @@ def _normalize_plot(plot: dict) -> tuple[dict, str]:
                 continue
             try:
                 normalized = _normalize_clip(seg)
-                if normalized != seg:
-                    changed = True
+                changed = changed or normalized != seg
                 normalized_segments.append(normalized)
             except (KeyError, TypeError, ValueError):
                 normalized_segments.append(seg)
         fixed["segments"] = normalized_segments
+    return fixed, "已自动修正模型输出字段类型" if changed else ""
 
-    return fixed, "已自动修正 LLM 输出字段类型" if changed else ""
+
+def _fit_hook(plot: dict, media: list[dict]) -> tuple[dict, str]:
+    hook = plot.get("hook")
+    if not isinstance(hook, dict):
+        return plot, ""
+    try:
+        vi = int(hook["video"])
+        start = max(0.0, float(hook["start"]))
+        end = min(float(hook["end"]), float(media[vi]["duration"]))
+    except (KeyError, TypeError, ValueError, IndexError):
+        return plot, ""
+    if end <= start:
+        return plot, ""
+    fixed = dict(plot)
+    fixed_hook = dict(hook)
+    fixed_hook["video"] = vi
+    fixed_hook["start"] = round(start, 3)
+    if end - start <= HOOK_MAX + 0.01:
+        fixed_hook["end"] = round(end, 3)
+        fixed["hook"] = fixed_hook
+        return fixed, ""
+    fixed_hook["end"] = round(start + HOOK_MAX, 3)
+    fixed_hook["reason"] = str(fixed_hook.get("reason") or "") + "（已自动压缩钩子时长）"
+    fixed["hook"] = fixed_hook
+    return fixed, f"钩子已自动压缩到 {HOOK_MAX:.0f}s"
+
+
+def _sort_segments_for_continuity(plot: dict) -> tuple[dict, str]:
+    segments = plot.get("segments")
+    if not isinstance(segments, list):
+        return plot, ""
+    sortable = [seg for seg in segments if isinstance(seg, dict)]
+    ordered = sorted(sortable, key=lambda seg: (int(seg.get("video", 0)), float(seg.get("start", 0))))
+    if ordered == segments:
+        return plot, ""
+    fixed = dict(plot)
+    fixed["segments"] = ordered
+    return fixed, "已按素材顺序校正剧情片段，避免同一素材内时间线回跳"
 
 
 def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, str]:
-    """Trim LLM-selected plot segments to the target budget instead of failing."""
     segments = plot.get("segments")
     if not isinstance(segments, list):
         return plot, ""
@@ -222,82 +272,197 @@ def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, s
     fixed["segments"] = fitted
     note = f"已按目标时长自动适配: 保留 {len(fitted)} 段"
     if dropped:
-        note += f", 删除 {dropped} 段"
+        note += f"，删除 {dropped} 段"
     if trimmed:
-        note += ", 裁剪 1 段"
-    note += f", 剧情片段约 {total:.1f}s"
+        note += "，裁剪 1 段"
+    note += f"，剧情片段约 {total:.1f}s"
     return fixed, note
 
 
-def _fit_hook(plot: dict, media: list[dict]) -> tuple[dict, str]:
-    hook = plot.get("hook")
-    if not isinstance(hook, dict):
-        return plot, ""
+def _prepare_plot(plot: dict, media: list[dict], target: float) -> tuple[dict, str, list[str]]:
+    notes = []
+    plot, note = _normalize_plot(plot)
+    notes.append(note)
+    plot, note = _fit_hook(plot, media)
+    notes.append(note)
+    plot, note = _sort_segments_for_continuity(plot)
+    notes.append(note)
+    plot, note = _fit_duration(plot, media, target)
+    notes.append(note)
+    problems = _validate(plot, media, target)
+    return plot, "；".join(note for note in notes if note), problems
+
+
+def _clip_duration(clip: dict) -> float:
     try:
-        vi = int(hook["video"])
-        start = max(0.0, float(hook["start"]))
-        end = min(float(hook["end"]), float(media[vi]["duration"]))
-    except (KeyError, TypeError, ValueError, IndexError):
-        return plot, ""
-    if end <= start:
-        return plot, ""
+        return max(0.0, float(clip["end"]) - float(clip["start"]))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def _trim_candidate_plot(plot: dict, max_segments: int = MAX_CANDIDATES_PER_VIDEO) -> dict:
     fixed = dict(plot)
-    fixed_hook = dict(hook)
-    fixed_hook["video"] = vi
-    fixed_hook["start"] = round(start, 3)
-    if end - start <= HOOK_MAX + 0.01:
-        fixed_hook["end"] = round(end, 3)
+    segments = fixed.get("segments")
+    if isinstance(segments, list):
+        fixed["segments"] = segments[:max_segments]
+    return fixed
+
+
+def _force_candidate_video(plot: dict, video_index: int) -> dict:
+    fixed = dict(plot)
+    hook = fixed.get("hook")
+    if isinstance(hook, dict):
+        fixed_hook = dict(hook)
+        fixed_hook["video"] = video_index
         fixed["hook"] = fixed_hook
-        return fixed, ""
-    fixed_hook["end"] = round(start + HOOK_MAX, 3)
-    fixed_hook["reason"] = str(fixed_hook.get("reason") or "") + "（已自动压缩钩子时长）"
-    fixed["hook"] = fixed_hook
-    return fixed, f"钩子已自动压缩到 {HOOK_MAX:.0f}s"
+    segments = fixed.get("segments")
+    if isinstance(segments, list):
+        fixed["segments"] = [
+            {**seg, "video": video_index} if isinstance(seg, dict) else seg
+            for seg in segments
+        ]
+    return fixed
 
 
-def run(job: dict, jdir: Path) -> None:
-    srt_map = job["artifacts"].get("subtitles") or {}
-    parts = []
-    for key in sorted(srt_map, key=int):
-        srt_text = (jdir / srt_map[key]).read_text(encoding="utf-8")
-        lines = _srt_to_prompt_lines(srt_text, int(key))
-        if lines:
-            parts.append(lines)
-    if not parts:
-        raise RuntimeError("素材中没有识别到任何对白,剧情模式无法工作;请改用卡点混剪模式")
+def _candidate_lines(video_index: int, candidate: dict) -> list[str]:
+    lines = []
+    hook = candidate.get("hook")
+    if isinstance(hook, dict):
+        lines.append(
+            f"[candidate hook video {video_index} {hook.get('start')}-{hook.get('end')}] "
+            f"{hook.get('reason', '')}"
+        )
+    for idx, seg in enumerate(candidate.get("segments") or []):
+        if not isinstance(seg, dict):
+            continue
+        lines.append(
+            f"[candidate segment {idx + 1} video {video_index} {seg.get('start')}-{seg.get('end')} "
+            f"duration {_clip_duration(seg):.1f}s] {seg.get('reason', '')}"
+        )
+    return lines
 
-    target = float(job["options"].get("target_duration") or 30)
-    prompt = PROMPT_TEMPLATE.format(target=int(target), subtitles="\n".join(parts))
 
+def _deterministic_candidate_merge(candidates: list[dict], media: list[dict], target: float) -> dict:
+    all_segments = []
+    hook = None
+    for candidate in candidates:
+        cand_hook = candidate.get("hook")
+        if isinstance(cand_hook, dict) and hook is None:
+            hook = cand_hook
+        for seg in candidate.get("segments") or []:
+            if isinstance(seg, dict):
+                all_segments.append(seg)
+    all_segments.sort(key=lambda s: (int(s.get("video", 0)), float(s.get("start", 0))))
+    plot = {
+        "plot_summary": "系统已基于候选高光片段自动合成剪辑结构。",
+        "hook": hook or (all_segments[0] if all_segments else {}),
+        "segments": all_segments,
+    }
+    plot, _note, _problems = _prepare_plot(plot, media, target)
+    return plot
+
+
+def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+    subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
+    job["stages"]["plot_analysis"]["message"] = "剧情筛选：单次分析中"
+    jobstore.save(job)
+    jobstore.add_usage(job, "zhuque_llm_requests", 1)
+    jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(subtitle_timeline))
+    plot = _call_zhuque(target, subtitle_timeline)
+    plot, note, problems = _prepare_plot(plot, job["media"], target)
+    if problems:
+        raise RuntimeError("; ".join(problems[:5]))
+    return plot, "单次剧情分析完成" + (f"；{note}" if note else "")
+
+
+def _select_fallback_parts(parts_by_video: list[tuple[int, str]], limit: int = MAX_FALLBACK_VIDEOS) -> list[tuple[int, str]]:
+    if len(parts_by_video) <= limit:
+        return parts_by_video
+    ranked = sorted(parts_by_video, key=lambda item: len(item[1]), reverse=True)
+    return sorted(ranked[:limit], key=lambda item: item[0])
+
+
+def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+    selected_parts = _select_fallback_parts(parts_by_video)
+    candidates = []
+    for position, (video_index, timeline) in enumerate(selected_parts, start=1):
+        job["stages"]["plot_analysis"]["message"] = f"剧情筛选：分段兜底 {position}/{len(selected_parts)}"
+        jobstore.save(job)
+        per_video_target = max(18, min(45, target / max(len(selected_parts), 1) * 1.6))
+        jobstore.add_usage(job, "zhuque_llm_requests", 1)
+        jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(timeline))
+        candidate = _call_zhuque(per_video_target, timeline)
+        candidate, _note, problems = _prepare_plot(candidate, job["media"], per_video_target)
+        if problems:
+            continue
+        candidate = _force_candidate_video(candidate, video_index)
+        candidate = _trim_candidate_plot(candidate)
+        candidates.append(candidate)
+
+    candidate_text = "\n".join(
+        line
+        for video_index, candidate in zip([v for v, _ in selected_parts], candidates)
+        for line in _candidate_lines(video_index, candidate)
+    )
+    if not candidate_text.strip():
+        raise RuntimeError("朱雀分段兜底未返回可用候选片段")
+
+    plot = _deterministic_candidate_merge(candidates, job["media"], target)
+    return plot, f"分段兜底分析完成：从 {len(parts_by_video)} 条素材中选取 {len(selected_parts)} 条候选并自动合成"
+
+
+def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+    subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
+    prompt = PROMPT_TEMPLATE.format(target=int(target), subtitles=subtitle_timeline)
     last_problems: list[str] = []
     for attempt in range(MAX_RETRIES + 1):
-        job["stages"]["plot_analysis"]["message"] = f"LLM 分析中(第 {attempt + 1} 次)"
-        from .. import jobstore
+        job["stages"]["plot_analysis"]["message"] = f"剧情筛选：分析 {attempt + 1}/{MAX_RETRIES + 1}"
         jobstore.save(job)
-        # 重试时把上一轮的问题反馈给 LLM,而不是原样重问
         attempt_prompt = prompt
         if last_problems:
-            attempt_prompt += ("\n\n注意:你上一次的输出存在以下问题,必须修正:\n- "
-                               + "\n- ".join(last_problems[:5]))
+            attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:5])
         try:
             jobstore.add_usage(job, "aliyun_llm_requests", 1)
             jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
             plot = _call_llm(attempt_prompt)
         except (json.JSONDecodeError, KeyError) as exc:
-            last_problems = [f"返回内容不是有效 JSON: {exc}"]
+            last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
-        fit_note = ""
-        plot, normalize_note = _normalize_plot(plot)
-        plot, hook_note = _fit_hook(plot, job["media"])
-        plot, fit_note = _fit_duration(plot, job["media"], target)
-        fit_note = "；".join(note for note in (normalize_note, hook_note, fit_note) if note)
-        last_problems = _validate(plot, job["media"], target)
+        plot, notes, last_problems = _prepare_plot(plot, job["media"], target)
         if not last_problems:
-            out = jdir / "work" / "plot.json"
-            out.write_text(json.dumps(plot, ensure_ascii=False, indent=2), encoding="utf-8")
-            job["artifacts"]["plot"] = "work/plot.json"
-            job["stages"]["plot_analysis"]["message"] = (
-                fit_note or f"钩子1个 + 剧情片段{len(plot['segments'])}个 | {plot.get('plot_summary', '')[:60]}"
-            )
-            return
+            return plot, notes
     raise RuntimeError("LLM 输出校验未通过: " + "; ".join(last_problems[:5]))
+
+
+def _zhuque_hybrid_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+    try:
+        return _zhuque_single_pass(parts_by_video, job, target)
+    except Exception as exc:
+        job["stages"]["plot_analysis"]["message"] = "单次分析未通过，切换分段兜底"
+        jobstore.save(job)
+        plot, note = _zhuque_two_pass(parts_by_video, job, target)
+        return plot, f"单次分析未通过：{exc}；{note}"
+
+
+def run(job: dict, jdir: Path) -> None:
+    srt_map = job["artifacts"].get("subtitles") or {}
+    parts_by_video = []
+    for key in sorted(srt_map, key=int):
+        srt_text = (jdir / srt_map[key]).read_text(encoding="utf-8")
+        timeline = _srt_to_prompt_lines(srt_text, int(key))
+        if timeline:
+            parts_by_video.append((int(key), timeline))
+    if not parts_by_video:
+        raise RuntimeError("素材中没有识别到任何对白，剧情模式无法工作；请改用卡点混剪模式")
+
+    target = float(job["options"].get("target_duration") or 30)
+    if zhuque_client.configured(settings.zhuque.highlight_task_code):
+        plot, notes = _zhuque_hybrid_analysis(parts_by_video, job, target)
+    else:
+        plot, notes = _direct_analysis(parts_by_video, job, target)
+
+    out = jdir / "work" / "plot.json"
+    out.write_text(json.dumps(plot, ensure_ascii=False, indent=2), encoding="utf-8")
+    job["artifacts"]["plot"] = "work/plot.json"
+    summary = f"钩子1个 + 剧情片段{len(plot['segments'])}个 | {plot.get('plot_summary', '')[:60]}"
+    job["stages"]["plot_analysis"]["message"] = notes or summary

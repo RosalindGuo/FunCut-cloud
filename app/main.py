@@ -28,6 +28,23 @@ MAX_SINGLE_UPLOAD_MB = 900
 MAX_TOTAL_UPLOAD_MB = 2200
 
 
+def _asr_ready() -> bool:
+    return bool(settings.dashscope_api_key) or (
+        settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
+    )
+
+
+def _tts_ready() -> bool:
+    if settings.tts.provider.lower() == "zhuque":
+        return bool(
+            settings.zhuque.enabled
+            and settings.zhuque.base_url
+            and settings.zhuque.stream_id
+            and settings.zhuque.tts_task_code
+        )
+    return bool(settings.dashscope_api_key or settings.llm.api_key or settings.tts.api_key)
+
+
 @app.on_event("startup")
 def _startup() -> None:
     auth.init_db()
@@ -231,12 +248,21 @@ async def create_job(
             raise HTTPException(400, f"单次上传总大小超过 {MAX_TOTAL_UPLOAD_MB}MB，请减少素材数量后重试")
     mode = mode if mode in ("beat", "plot", "narration") else "beat"
     if mode in ("plot", "narration"):
-        if not settings.dashscope_api_key:
-            raise HTTPException(400, "剧情混剪需要配置阿里云百炼 API Key(字幕识别)")
-        if not settings.llm.api_key:
+        if not _asr_ready():
+            raise HTTPException(400, "剧情混剪需要配置字幕识别服务")
+        zhuque_llm_ready = (
+            settings.zhuque.enabled
+            and settings.zhuque.base_url
+            and settings.zhuque.stream_id
+            and (
+                (mode == "plot" and settings.zhuque.highlight_task_code)
+                or (mode == "narration" and settings.zhuque.narration_task_code)
+            )
+        )
+        if not settings.llm.api_key and not zhuque_llm_ready:
             raise HTTPException(400, "剧情混剪需要配置 LLM API Key(config.toml [llm] 段)")
-    if mode == "narration" and not (settings.dashscope_api_key or settings.llm.api_key or settings.tts.api_key):
-        raise HTTPException(400, "短剧解说需要配置阿里云百炼 API Key(配音生成)")
+    if mode == "narration" and not _tts_ready():
+        raise HTTPException(400, "短剧解说需要配置配音生成服务")
     clean_text_overlay_content = text_overlay_content.strip()[:120]
     options = {
         "mode": mode,

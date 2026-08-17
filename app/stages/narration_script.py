@@ -7,6 +7,8 @@ import requests
 
 from .. import jobstore
 from ..config import settings
+from .llm_json import parse_json_object
+from . import zhuque_client
 
 MAX_RETRIES = 2
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
@@ -40,15 +42,15 @@ _FIRST_PERSON_RE = re.compile(r"\b(I|me|my|mine|myself|we|us|our|ours)\b", re.IG
 _THIRD_PERSON_RE = re.compile(r"\b(she|her|hers|he|him|his|they|them|their|heroine|protagonist|woman|girl|wife|fiancee)\b", re.IGNORECASE)
 
 LANGUAGE_LABELS = {
-    "en-US": {"name": "English", "locale": "en-US", "words_per_second": 2.35, "line_rule": "8-22 English words"},
-    "es-ES": {"name": "Spanish", "locale": "es-ES", "words_per_second": 2.25, "line_rule": "8-20 Spanish words"},
-    "ja-JP": {"name": "Japanese", "locale": "ja-JP", "words_per_second": 2.1, "line_rule": "one concise Japanese sentence"},
-    "ko-KR": {"name": "Korean", "locale": "ko-KR", "words_per_second": 2.15, "line_rule": "one concise Korean sentence"},
-    "fr-FR": {"name": "French", "locale": "fr-FR", "words_per_second": 2.2, "line_rule": "8-20 French words"},
-    "pt-PT": {"name": "Portuguese", "locale": "pt-PT", "words_per_second": 2.2, "line_rule": "8-20 Portuguese words"},
-    "ru-RU": {"name": "Russian", "locale": "ru-RU", "words_per_second": 2.05, "line_rule": "8-18 Russian words"},
-    "de-DE": {"name": "German", "locale": "de-DE", "words_per_second": 2.1, "line_rule": "8-18 German words"},
-    "zh-CN": {"name": "Chinese", "locale": "zh-CN", "words_per_second": 3.1, "line_rule": "one concise Chinese sentence"},
+    "en-US": {"name": "English", "locale": "en-US", "words_per_second": 3.05, "line_rule": "10-24 English words"},
+    "es-ES": {"name": "Spanish", "locale": "es-ES", "words_per_second": 2.85, "line_rule": "10-22 Spanish words"},
+    "ja-JP": {"name": "Japanese", "locale": "ja-JP", "words_per_second": 3.2, "line_rule": "one clear Japanese sentence"},
+    "ko-KR": {"name": "Korean", "locale": "ko-KR", "words_per_second": 3.0, "line_rule": "one clear Korean sentence"},
+    "fr-FR": {"name": "French", "locale": "fr-FR", "words_per_second": 2.75, "line_rule": "10-22 French words"},
+    "pt-PT": {"name": "Portuguese", "locale": "pt-PT", "words_per_second": 2.75, "line_rule": "10-22 Portuguese words"},
+    "ru-RU": {"name": "Russian", "locale": "ru-RU", "words_per_second": 2.65, "line_rule": "10-20 Russian words"},
+    "de-DE": {"name": "German", "locale": "de-DE", "words_per_second": 2.65, "line_rule": "10-20 German words"},
+    "zh-CN": {"name": "Chinese", "locale": "zh-CN", "words_per_second": 4.2, "line_rule": "one clear Chinese sentence"},
 }
 
 
@@ -191,7 +193,25 @@ def _call_llm(prompt: str) -> dict:
         if any(marker in message.lower() for marker in _SAFETY_ERROR_MARKERS):
             raise LLMContentSafetyError(message)
         raise RuntimeError(message)
-    return json.loads(resp.json()["choices"][0]["message"]["content"])
+    return parse_json_object(resp.json()["choices"][0]["message"]["content"])
+
+
+def _call_zhuque(variables: dict) -> dict:
+    prompt = str(variables.get("subtitle_timeline") or "")
+    template_variables = dict(variables)
+    template_variables["subtitle_timeline"] = "Use the subtitle timeline provided in the user prompt."
+    return zhuque_client.call_text_task(
+        settings.zhuque.narration_task_code,
+        template_variables,
+        prompt=prompt,
+    )
+
+
+def _spoken_units(text: str, language_code: str) -> int:
+    if language_code in {"zh-CN", "ja-JP", "ko-KR"}:
+        compact = re.sub(r"\s+", "", text)
+        return len(compact)
+    return len(re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:[-'][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?", text))
 
 
 def _validate(plan: dict, media: list[dict], target: float, language_code: str = "en-US", perspective_code: str = "third_person") -> list[str]:
@@ -200,6 +220,7 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
     if not isinstance(lines, list) or not lines:
         return ["lines is empty"]
     total = 0.0
+    spoken_units = 0
     reject_cjk = language_code != "zh-CN"
     summary = str(plan.get("summary") or "")
     if reject_cjk and _CJK_TEXT.search(summary):
@@ -213,6 +234,7 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
             problems.append(f"lines[{i}].text is empty")
         if reject_cjk and _CJK_TEXT.search(text):
             problems.append(f"lines[{i}].text contains Chinese characters; romanize or translate all names/terms")
+        spoken_units += _spoken_units(text, language_code)
         vi = line.get("video")
         if not isinstance(vi, int) or vi < 0 or vi >= len(media):
             problems.append(f"lines[{i}].video is invalid: {vi!r}")
@@ -231,6 +253,20 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
         total += dur
     if total < target * 0.45:
         problems.append(f"selected source duration is too short: {total:.1f}s")
+    language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
+    estimated_spoken_seconds = spoken_units / max(float(language["words_per_second"]), 0.1)
+    if estimated_spoken_seconds < target * 0.9:
+        min_units = int(target * float(language["words_per_second"]) * 0.9)
+        problems.append(
+            f"narration is too short: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
+            f"write at least {min_units} target-language words/characters"
+        )
+    if estimated_spoken_seconds > target * 1.12:
+        max_units = int(target * float(language["words_per_second"]) * 1.08)
+        problems.append(
+            f"narration is too long: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
+            f"write no more than {max_units} target-language words/characters"
+        )
     return problems
 
 
@@ -276,8 +312,8 @@ def run(job: dict, jdir: Path) -> None:
     target = float(opts.get("target_duration") or 30)
     language_code = opts.get("target_narration_language") or "en-US"
     language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
-    min_words = max(35, int(target * language["words_per_second"] * 0.85))
-    max_words = max(45, int(target * language["words_per_second"] * 1.15))
+    min_words = max(35, int(target * language["words_per_second"] * 0.9))
+    max_words = max(45, int(target * language["words_per_second"] * 1.18))
     style = STYLE_LABELS.get(opts.get("narration_style"), STYLE_LABELS["suspense"])
     perspective_code = opts.get("narration_perspective") or "third_person"
     if perspective_code not in PERSPECTIVE_LABELS:
@@ -293,12 +329,25 @@ def run(job: dict, jdir: Path) -> None:
         line_rule=language["line_rule"],
         subtitles="\n".join(parts),
     )
+    zhuque_variables = {
+        "target_language_name": language["name"],
+        "target_language_code": language["locale"],
+        "target_duration_seconds": int(target),
+        "narration_style": style,
+        "narration_perspective_name": perspective["name"],
+        "narration_perspective_rule": perspective["rule"],
+        "line_rule": language["line_rule"],
+        "min_spoken_units": min_words,
+        "max_spoken_units": max_words,
+        "subtitle_timeline": "\n".join(parts),
+    }
     prompt += (
         f"\n\nLength control:\n"
         f"- The final narration audio must fit about {target:.0f} seconds.\n"
-        f"- Write about {min_words}-{max_words} total target-language words or equivalent spoken length.\n"
-        f"- Prefer fewer, punchier lines over long explanations.\n"
-        f"- Do not exceed {max_words} total target-language words or equivalent spoken length."
+        f"- Write {min_words}-{max_words} total target-language words/characters or equivalent spoken length.\n"
+        f"- This word-count target is mandatory; do not return a short recap.\n"
+        f"- Use enough lines to fill the requested duration while keeping each line natural.\n"
+        f"- Do not exceed {max_words} total target-language words/characters or equivalent spoken length."
     )
 
     last_problems: list[str] = []
@@ -310,9 +359,14 @@ def run(job: dict, jdir: Path) -> None:
         if last_problems:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
         try:
-            jobstore.add_usage(job, "aliyun_llm_requests", 1)
-            jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
-            plan = _call_llm(attempt_prompt)
+            if zhuque_client.configured(settings.zhuque.narration_task_code):
+                jobstore.add_usage(job, "zhuque_llm_requests", 1)
+                jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(zhuque_variables, ensure_ascii=False)))
+                plan = _call_zhuque(zhuque_variables)
+            else:
+                jobstore.add_usage(job, "aliyun_llm_requests", 1)
+                jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
+                plan = _call_llm(attempt_prompt)
         except LLMContentSafetyError as exc:
             if used_safety_retry:
                 raise RuntimeError("素材内容触发安全限制，安全改写后仍无法生成解说文案") from exc

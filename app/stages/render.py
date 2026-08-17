@@ -456,7 +456,7 @@ def run(job: dict, jdir: Path) -> None:
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
-             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+             "-c:v", "copy", *AAC, "-shortest", str(final)],
             desc="解说优先混音导出",
         )
     elif narration_audio:
@@ -464,7 +464,7 @@ def run(job: dict, jdir: Path) -> None:
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.95",
-             *AAC, "-t", f"{duration:.3f}", str(final)],
+             *AAC, "-shortest", str(final)],
             desc="解说响度优化导出",
         )
     elif script.get("bgm") and with_audio and script.get("mode") == "plot":
@@ -478,7 +478,7 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
-             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+             "-c:v", "copy", *AAC, "-shortest", str(final)],
             desc="高光剧情响度优化混音导出",
         )
     elif script.get("bgm") and with_audio:
@@ -488,7 +488,7 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
-             "-c:v", "copy", *AAC, "-t", f"{duration:.3f}", str(final)],
+             "-c:v", "copy", *AAC, "-shortest", str(final)],
             desc="原声/人声+BGM 混音导出",
         )
     elif script.get("bgm"):
@@ -496,7 +496,7 @@ def run(job: dict, jdir: Path) -> None:
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2",
-             *AAC, "-t", f"{duration:.3f}", str(final)],
+             *AAC, "-shortest", str(final)],
             desc="混入 BGM 导出",
         )
     else:

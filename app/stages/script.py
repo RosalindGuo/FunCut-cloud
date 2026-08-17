@@ -14,6 +14,8 @@ from pathlib import Path
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
 DEFAULT_TARGET = 30.0
+PLOT_MIN_DIALOGUE_CLIP = 2.0
+ENDING_TAIL_PAD = 1.2
 
 ORIENTATIONS = {
     "landscape": (1920, 1080),
@@ -131,6 +133,59 @@ def _plot_segments(job: dict, jdir: Path) -> list[dict]:
     return segments
 
 
+def _media_for_src(job: dict, src: str) -> dict | None:
+    return next((m for m in job["media"] if m.get("path") == src), None)
+
+
+def _extend_last_segment_tail(job: dict, segments: list[dict], pad: float = ENDING_TAIL_PAD) -> str:
+    if not segments:
+        return ""
+    last_index = next((i for i in range(len(segments) - 1, -1, -1) if not segments[i].get("outro")), None)
+    if last_index is None:
+        return ""
+    last = segments[last_index]
+    media = _media_for_src(job, str(last.get("src") or ""))
+    if not media:
+        return ""
+    media_duration = float(media.get("duration") or 0)
+    start = float(last.get("start") or 0)
+    duration = float(last.get("duration") or 0)
+    available = max(0.0, media_duration - start - duration)
+    extra = min(float(pad), available)
+    if extra <= 0.05:
+        return ""
+    last["duration"] = round(duration + extra, 3)
+    return f"结尾片段已自动延长 {extra:.1f}s，避免对白/场景被截断"
+
+
+def _protect_dialogue_segments(job: dict, segments: list[dict]) -> str:
+    changed = 0
+    for seg in segments:
+        if seg.get("outro"):
+            continue
+        duration = float(seg.get("duration") or 0)
+        if duration >= PLOT_MIN_DIALOGUE_CLIP:
+            continue
+        media = _media_for_src(job, str(seg.get("src") or ""))
+        if not media:
+            continue
+        start = float(seg.get("start") or 0)
+        media_duration = float(media.get("duration") or 0)
+        new_duration = min(PLOT_MIN_DIALOGUE_CLIP, max(duration, media_duration - start))
+        if new_duration > duration + 0.05:
+            seg["duration"] = round(new_duration, 3)
+            changed += 1
+    return f"已自动延长 {changed} 个过短对白片段" if changed else ""
+
+
+def _add_script_notes(job: dict, notes: list[str]) -> None:
+    notes = [note for note in notes if note]
+    if not notes:
+        return
+    existing = job["stages"]["script"].get("message") or ""
+    job["stages"]["script"]["message"] = "；".join([existing, *notes] if existing else notes)
+
+
 def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, str | None]:
     """Narration mode: one target-language narration line drives one source clip."""
     tts = json.loads((jdir / job["artifacts"]["tts"]).read_text(encoding="utf-8"))
@@ -171,6 +226,7 @@ def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, 
                 new_start = max(0.0, media_duration - new_duration)
             last["start"] = round(new_start, 3)
             last["duration"] = round(new_duration, 3)
+    _extend_last_segment_tail(job, segments)
     return segments, tts.get("audio"), tts.get("subtitles")
 
 
@@ -185,6 +241,7 @@ def run(job: dict, jdir: Path) -> None:
         return
     if opts.get("mode") == "plot":
         segments = _plot_segments(job, jdir)
+        _add_script_notes(job, [_protect_dialogue_segments(job, segments), _extend_last_segment_tail(job, segments)])
         _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="plot")
         return
@@ -252,6 +309,7 @@ def run(job: dict, jdir: Path) -> None:
 
     if not segments:
         raise RuntimeError("未能编排出任何片段,请检查素材时长")
+    _add_script_notes(job, [_extend_last_segment_tail(job, segments)])
     _append_outro(job, segments)
     _finalize(job, jdir, segments, mode="beat")
 

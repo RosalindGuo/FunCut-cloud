@@ -1,23 +1,26 @@
-"""阶段 3:人声分离(可选)—— 阿里云 IMS MusicDemix 提取各视频的人声轨。
+"""Optional vocal separation stage.
 
-当前 8001 测试版固定走阿里云 IMS。流程:提取音轨 mp3 → 上传 OSS
-→ 提交 MusicDemix → 轮询 → 下载 vocals 轨到 work/vocals_{i}.mp3。
-渲染阶段用"原片人声 + 用户 BGM"双轨混音,实现去原 BGM 留对白的效果。
+The default provider is Aliyun IMS MusicDemix. In the 8001 test build we can
+switch to the company Zhuque audio gateway with zhuque.audio_process_enabled.
 """
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import oss2
+import requests
 from alibabacloud_ice20201109.client import Client as IceClient
 from alibabacloud_ice20201109 import models as ice_models
 from alibabacloud_tea_openapi import models as openapi_models
 
 from .. import ffmpeg_util, jobstore
 from ..config import settings
+from . import zhuque_client
 
 POLL_TIMEOUT = 900.0
 ALIYUN_POLL_INTERVAL = 5.0
+MAX_DEMIX_WORKERS = 2
 
 
 def _aliyun_env(name: str) -> str:
@@ -29,7 +32,7 @@ def _aliyun_env(name: str) -> str:
     }
     value = (os.environ.get(name) or config_values.get(name, "")).strip()
     if not value:
-        raise RuntimeError(f"未配置阿里云 IMS 人声分离参数: {name}")
+        raise RuntimeError(f"Aliyun vocal separation parameter is missing: {name}")
     return value
 
 
@@ -102,37 +105,100 @@ def _run_aliyun_music_demix(src_audio: Path, dst: Path, job_id: str, index: int)
                 files = list(result.body.output_files or [])
                 vocals_key = next((f for f in files if "vocals" in str(f).lower()), "")
                 if not vocals_key:
-                    raise RuntimeError(f"阿里云人声分离成功但缺少 vocals 输出: {files}")
+                    raise RuntimeError(f"Aliyun demix succeeded but returned no vocals output: {files}")
                 bucket.get_object_to_file(_oss_object_key(str(vocals_key), bucket_name), str(dst))
                 return
             if status.lower() in {"failed", "fail", "canceled"}:
-                raise RuntimeError(f"阿里云人声分离任务失败: {result.body.result or status}")
+                raise RuntimeError(f"Aliyun demix task failed: {result.body.result or status}")
             time.sleep(ALIYUN_POLL_INTERVAL)
-        raise RuntimeError(f"阿里云人声分离超时,最后状态: {status}")
+        raise RuntimeError(f"Aliyun demix timed out, last status: {status}")
     finally:
         _cleanup_oss_prefix(bucket, f"{prefix}/")
+
+
+def _run_zhuque_audio_process(src_audio: Path, dst: Path, job_id: str, index: int) -> None:
+    bucket, _bucket_name, _region = _aliyun_bucket()
+    ts = int(time.time())
+    prefix = f"clipflow-zhuque-audio/{job_id}/{index}-{ts}"
+    input_key = f"{prefix}/input.mp3"
+    try:
+        bucket.put_object_from_file(input_key, str(src_audio))
+        signed_url = bucket.sign_url("GET", input_key, settings.zhuque.timeout + 600)
+        result_urls = zhuque_client.process_audio(
+            signed_url,
+            client_request_id=f"funcut-audio-{job_id}-{index}-{ts}",
+            audio_type=1,
+            container="wav",
+        )
+        result_url = result_urls[0]
+        with requests.get(result_url, stream=True, timeout=min(120, settings.zhuque.timeout)) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Zhuque audio result download failed {resp.status_code}: {resp.text[:300]}")
+            with dst.open("wb") as fh:
+                for chunk in resp.iter_content(chunk_size=1024 * 512):
+                    if chunk:
+                        fh.write(chunk)
+        if not dst.exists() or dst.stat().st_size <= 0:
+            raise RuntimeError("Zhuque audio result is empty")
+    finally:
+        _cleanup_oss_prefix(bucket, f"{prefix}/")
+
+
+def _use_zhuque_audio_process() -> bool:
+    zq = settings.zhuque
+    return bool(zq.enabled and zq.audio_process_enabled and zq.base_url and zq.stream_id)
 
 
 def run(job: dict, jdir: Path) -> None:
     work = jdir / "work"
     vocals_map = {}
     with_audio = [(i, m) for i, m in enumerate(job["media"]) if m["has_audio"]]
-    for n, (i, media) in enumerate(with_audio):
-        job["stages"]["separate"]["message"] = f"阿里云 IMS 分离视频 {n + 1}/{len(with_audio)} 的人声"
-        job["stages"]["separate"]["progress"] = int(n / max(len(with_audio), 1) * 100)
-        jobstore.save(job)
+    use_zhuque = _use_zhuque_audio_process()
+    provider = "zhuque" if use_zhuque else "aliyun"
 
+    def process_one(i: int, media: dict) -> tuple[str, str]:
         src_mp3 = work / f"sep_src_{i}.mp3"
         ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ar", "44100",
                          "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k", str(src_mp3)],
-                        desc="提取分离用音轨")
-        dst = work / f"vocals_{i}.mp3"
-        jobstore.add_usage(job, "aliyun_demix_audio_seconds", float(media.get("duration") or 0))
-        jobstore.add_usage(job, "aliyun_demix_requests", 1)
-        _run_aliyun_music_demix(src_mp3, dst, job["id"], i)
-        vocals_map[str(i)] = f"work/{dst.name}"
+                        desc="extract audio for vocal separation")
+        if use_zhuque:
+            dst = work / f"vocals_{i}.wav"
+            _run_zhuque_audio_process(src_mp3, dst, job["id"], i)
+        else:
+            dst = work / f"vocals_{i}.mp3"
+            _run_aliyun_music_demix(src_mp3, dst, job["id"], i)
+        return str(i), f"work/{dst.name}"
+
+    total = len(with_audio)
+    if total:
+        seconds_key = "zhuque_audio_process_seconds" if use_zhuque else "aliyun_demix_audio_seconds"
+        requests_key = "zhuque_audio_process_requests" if use_zhuque else "aliyun_demix_requests"
+        for _i, media in with_audio:
+            jobstore.add_usage(job, seconds_key, float(media.get("duration") or 0))
+            jobstore.add_usage(job, requests_key, 1)
+        # Zhuque processAudio can return crossed results when multiple audio
+        # jobs are submitted in parallel. Keep it serial until the gateway side
+        # confirms concurrent calls are isolated by client_request_id.
+        workers = 1 if use_zhuque else min(MAX_DEMIX_WORKERS, total)
+        job["stages"]["separate"]["message"] = f"{provider} vocal separation running, max {workers} parallel"
+        job["stages"]["separate"]["progress"] = 0
+        jobstore.save(job)
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(process_one, i, media): i for i, media in with_audio}
+            for future in as_completed(futures):
+                video_index = futures[future]
+                try:
+                    key, rel = future.result()
+                except Exception as exc:
+                    raise RuntimeError(f"video {video_index + 1} vocal separation failed: {exc}") from exc
+                vocals_map[key] = rel
+                completed += 1
+                job["stages"]["separate"]["message"] = f"vocal separation completed {completed}/{total}"
+                job["stages"]["separate"]["progress"] = int(completed / max(total, 1) * 100)
+                jobstore.save(job)
 
     if not vocals_map:
-        job["stages"]["separate"]["message"] = "所有视频均无音轨,跳过"
+        job["stages"]["separate"]["message"] = "all videos have no audio, skipped"
     job["artifacts"]["vocals"] = vocals_map
-    job["artifacts"]["vocal_separation_provider"] = "aliyun"
+    job["artifacts"]["vocal_separation_provider"] = provider
