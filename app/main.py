@@ -212,7 +212,7 @@ async def create_job(
     target_narration_language: str = Form("en-US"),
     narration_style: str = Form("suspense"),
     narration_perspective: str = Form("third_person"),
-    narrator_voice: str = Form("qwen_neil"),
+    narrator_voice: str = Form("voice_expressive"),
     generate_narration_subtitles: bool = Form(True),
     narration_subtitle_position: str = Form("middle"),
     narration_subtitle_size: str = Form("medium"),
@@ -403,12 +403,12 @@ def list_voices():
     voices = []
     for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "pt-PT", "ru-RU", "de-DE", "zh-CN"):
         voices.extend([
-            {"id": "qwen_jennifer", "name": "英文女声·原生清晰", "language": language, "provider": "qwen"},
-            {"id": "qwen_aiden", "name": "英文男声·原生自然", "language": language, "provider": "qwen"},
-            {"id": "qwen_neil", "name": "英文男声·正式感", "language": language, "provider": "qwen"},
-            {"id": "qwen_ryan", "name": "英文男声·美式叙事", "language": language, "provider": "qwen"},
-            {"id": "qwen_katerina", "name": "英文女声·成熟叙事", "language": language, "provider": "qwen"},
-            {"id": "qwen_elias", "name": "英文女声·叙事感", "language": language, "provider": "qwen"},
+            {"id": "voice_expressive", "name": "通用剧情旁白", "language": language, "provider": "zhuque"},
+            {"id": "voice_magnetic", "name": "悬疑磁性男声", "language": language, "provider": "zhuque"},
+            {"id": "voice_storyteller", "name": "沉浸剧情讲述", "language": language, "provider": "zhuque"},
+            {"id": "voice_compelling_lady", "name": "清晰质感女声", "language": language, "provider": "zhuque"},
+            {"id": "voice_confident_woman", "name": "强势剧情女声", "language": language, "provider": "zhuque"},
+            {"id": "voice_graceful_lady", "name": "成熟优雅女声", "language": language, "provider": "zhuque"},
         ])
     return voices
     # Legacy fallback below is intentionally unreachable and can be removed later.

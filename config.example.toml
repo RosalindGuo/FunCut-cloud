@@ -53,7 +53,7 @@ provider = "aliyun"
 # provider = "zhuque" 时会调用 [zhuque].tts_task_code
 api_key = ""
 model = "eleven_multilingual_v2"
-default_voice = "qwen_jennifer"
+default_voice = "voice_expressive"
 aliyun_model = "qwen3-tts-flash"
 aliyun_voice = "Jennifer"
 

@@ -45,7 +45,7 @@ class TTSSettings:
     provider: str = "aliyun"
     api_key: str = ""
     model: str = "eleven_multilingual_v2"
-    default_voice: str = "qwen_jennifer"
+    default_voice: str = "voice_expressive"
     aliyun_model: str = "qwen3-tts-flash"
     aliyun_voice: str = "Jennifer"
 

@@ -36,7 +36,7 @@ provider = "aliyun"
 # Set provider to "zhuque" when the Zhuque audio task is enabled.
 api_key = ""
 model = "eleven_multilingual_v2"
-default_voice = "qwen_jennifer"
+default_voice = "voice_expressive"
 aliyun_model = "qwen3-tts-flash"
 aliyun_voice = "Jennifer"
 

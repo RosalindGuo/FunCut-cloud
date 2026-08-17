@@ -224,13 +224,13 @@ function closeCreditsModal() {
   $("#credits-modal").style.display = "none";
 }
 
-const QWEN_VOICE_OPTIONS = [
-  ["qwen_jennifer", "英文女声·原生清晰"],
-  ["qwen_aiden", "英文男声·原生自然"],
-  ["qwen_neil", "英文男声·正式感"],
-  ["qwen_ryan", "英文男声·美式叙事"],
-  ["qwen_katerina", "英文女声·成熟叙事"],
-  ["qwen_elias", "英文女声·叙事感"],
+const NARRATION_VOICE_OPTIONS = [
+  ["voice_expressive", "通用剧情旁白"],
+  ["voice_magnetic", "悬疑磁性男声"],
+  ["voice_storyteller", "沉浸剧情讲述"],
+  ["voice_compelling_lady", "清晰质感女声"],
+  ["voice_confident_woman", "强势剧情女声"],
+  ["voice_graceful_lady", "成熟优雅女声"],
 ];
 
 const MODE_COPY = {
@@ -314,7 +314,7 @@ function moveOrderedVideo(index, dir) {
 function updateVoiceOptions() {
   const form = $("#job-form");
   if (!form?.target_narration_language || !form?.narrator_voice) return;
-  const options = QWEN_VOICE_OPTIONS;
+  const options = NARRATION_VOICE_OPTIONS;
   form.narrator_voice.innerHTML = options
     .map(([value, label]) => `<option value="${value}">${label}</option>`)
     .join("");
@@ -828,7 +828,7 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("target_narration_language", form.target_narration_language?.value || "en-US");
   fd.append("narration_style", form.narration_style?.value || "suspense");
   fd.append("narration_perspective", form.narration_perspective?.value || "third_person");
-  fd.append("narrator_voice", form.narrator_voice?.value || "qwen_neil");
+  fd.append("narrator_voice", form.narrator_voice?.value || "voice_expressive");
   fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
   fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "middle");
   fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");

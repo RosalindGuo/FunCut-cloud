@@ -49,8 +49,10 @@ VOICE_PRESETS = {
 }
 
 
-def _voice_id(job: dict) -> str:
+def _voice_id(job: dict, provider: str = "") -> str:
     selected = str(job["options"].get("narrator_voice") or settings.tts.default_voice)
+    if (provider or settings.tts.provider).lower() == "zhuque":
+        return selected
     return VOICE_PRESETS.get(selected, selected)
 
 
@@ -87,6 +89,13 @@ ZHUQUE_LANGUAGE_CODES = {
 }
 
 ZHUQUE_VOICE_PRESETS = {
+    "voice_expressive": "English_expressive_narrator",
+    "voice_magnetic": "English_magnetic_voiced_man",
+    "voice_storyteller": "English_CaptivatingStoryteller",
+    "voice_compelling_lady": "English_compelling_lady1",
+    "voice_confident_woman": "English_ConfidentWoman",
+    "voice_graceful_lady": "English_Graceful_Lady",
+    # Backward compatibility for jobs submitted before the MiniMax migration.
     "qwen_jennifer": "English_CalmWoman",
     "qwen_aiden": "English_Trustworth_Man",
     "qwen_neil": "English_expressive_narrator",
@@ -287,11 +296,14 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
 
     voice_name = voice or settings.tts.default_voice
     voice_id = ZHUQUE_VOICE_PRESETS.get(voice_name, "English_expressive_narrator")
-    gender = "女" if voice_id in {
-        "English_CalmWoman",
-        "English_Graceful_Lady",
-        "English_compelling_lady1",
-    } else "男"
+    gender = {
+        "English_magnetic_voiced_man": "男",
+        "English_compelling_lady1": "女",
+        "English_ConfidentWoman": "女",
+        "English_Graceful_Lady": "女",
+        "English_CalmWoman": "女",
+        "English_Trustworth_Man": "男",
+    }.get(voice_id, "")
     result = zhuque_client.call_audio_task(
         task_code,
         text,
@@ -407,7 +419,7 @@ def run(job: dict, jdir: Path) -> None:
         raise RuntimeError("narration script is empty")
 
     work = jdir / "work"
-    voice_id = _voice_id(job)
+    voice_id = _voice_id(job, provider)
     audio_files = []
     kept_lines = []
     total = len(lines)
