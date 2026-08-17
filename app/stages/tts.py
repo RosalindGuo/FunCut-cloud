@@ -314,7 +314,7 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
         gender=gender,
         emo_vec="calm",
         pitch_rate=0,
-        output_audio_format="mp3",
+        output_audio_format="wav",
         extra_json={"funcut_language": language, "funcut_voice_preset": voice_name},
     )
     audio_url = _find_audio_url(result)
@@ -333,8 +333,14 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
         tmp.write(audio_resp.content)
         tmp_path = Path(tmp.name)
     try:
+        audio_codec = (
+            ["-c:a", "pcm_s16le"]
+            if out.suffix.lower() == ".wav"
+            else ["-c:a", "libmp3lame", "-b:a", "192k"]
+        )
         ffmpeg_util.run(
-            ["-i", str(tmp_path), "-vn", "-ar", "44100", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "192k", str(out)],
+            ["-i", str(tmp_path), "-vn", "-ar", "44100", "-ac", "2",
+             *audio_codec, str(out)],
             desc="朱雀 TTS 音频转码",
         )
     finally:
@@ -427,11 +433,12 @@ def run(job: dict, jdir: Path) -> None:
     hard_max = target * 1.15
     actual_total = 0.0
     tts_meta = []
+    audio_suffix = ".wav" if provider == "zhuque" else ".mp3"
     for i, line in enumerate(lines):
         text = str(line.get("text") or "").strip()
         if not text:
             continue
-        out = work / f"narration_{i:03d}.mp3"
+        out = work / f"narration_{i:03d}{audio_suffix}"
         job["stages"]["tts"]["message"] = f"生成对应语言配音 {i + 1}/{total}"
         job["stages"]["tts"]["progress"] = int(i / max(total, 1) * 100)
         jobstore.save(job)
@@ -455,7 +462,7 @@ def run(job: dict, jdir: Path) -> None:
 
     if not audio_files:
         raise RuntimeError("未生成任何对应语言配音音频")
-    full = work / "narration_full.mp3"
+    full = work / f"narration_full{audio_suffix}"
     _concat_audio(audio_files, full)
     full_info = ffmpeg_util.probe(full)
     subtitle_file = work / "narration_subtitles.srt"

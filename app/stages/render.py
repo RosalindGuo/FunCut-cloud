@@ -445,11 +445,11 @@ def run(job: dict, jdir: Path) -> None:
 
     narration_audio = script.get("narration_audio")
     if narration_audio and script.get("bgm"):
-        # Narration-first mix: normalize voice loudness, duck BGM only while
-        # narration is present, then limit the final mix to avoid clipping.
+        # Normalize before applying user controls so the selected volume
+        # multiplier remains audible in the final mix.
         mix = (
-            f"[1:a]volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11[na];"
-            f"[2:a]volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+            f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[na];"
+            f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
             "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
         )
         ffmpeg_util.run(
@@ -463,7 +463,7 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"volume={voice_vol},loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.95",
+             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.95",
              *AAC, "-shortest", str(final)],
             desc="解说响度优化导出",
         )
