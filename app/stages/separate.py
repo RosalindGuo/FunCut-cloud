@@ -158,11 +158,13 @@ def run(job: dict, jdir: Path) -> None:
 
     def process_one(i: int, media: dict) -> tuple[str, str]:
         if use_zhuque:
-            src_audio = work / f"sep_src_{i}.wav"
+            # Match the MP3 input format used by the last verified successful
+            # Zhuque separation run and keep uploads compact for long sources.
+            src_audio = work / f"sep_src_{i}.mp3"
             ffmpeg_util.run([
                 "-i", str(jdir / media["path"]), "-vn", "-ar", "44100", "-ac", "2",
-                "-c:a", "pcm_s16le", str(src_audio),
-            ], desc="extract lossless audio for vocal separation")
+                "-c:a", "libmp3lame", "-b:a", "128k", str(src_audio),
+            ], desc="extract audio for Zhuque vocal separation")
             dst = work / f"vocals_{i}.wav"
             _run_zhuque_audio_process(src_audio, dst, job["id"], i)
         else:
@@ -190,19 +192,26 @@ def run(job: dict, jdir: Path) -> None:
         job["stages"]["separate"]["progress"] = 0
         jobstore.save(job)
         completed = 0
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=workers)
+        failed = False
+        try:
             futures = {pool.submit(process_one, i, media): i for i, media in with_audio}
             for future in as_completed(futures):
                 video_index = futures[future]
                 try:
                     key, rel = future.result()
                 except Exception as exc:
+                    failed = True
+                    for pending in futures:
+                        pending.cancel()
                     raise RuntimeError(f"video {video_index + 1} vocal separation failed: {exc}") from exc
                 vocals_map[key] = rel
                 completed += 1
                 job["stages"]["separate"]["message"] = f"vocal separation completed {completed}/{total}"
                 job["stages"]["separate"]["progress"] = int(completed / max(total, 1) * 100)
                 jobstore.save(job)
+        finally:
+            pool.shutdown(wait=not failed, cancel_futures=failed)
 
     if not vocals_map:
         job["stages"]["separate"]["message"] = "all videos have no audio, skipped"

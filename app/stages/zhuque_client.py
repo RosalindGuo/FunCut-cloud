@@ -296,6 +296,11 @@ def _poll_audio_task(task_no: str) -> list[str]:
             raise RuntimeError(f"Zhuque queryTask API {resp.status_code}: {resp.text[:500]}")
         payload = resp.json() or {}
         last_payload = payload
+        status_code = int(payload.get("status_code") or 0)
+        if status_code not in {0, 1}:
+            raise RuntimeError(
+                f"Zhuque audio task query failed: {payload.get('msg') or payload}"
+            )
         data = payload.get("data") or {}
         status = int(data.get("status") or payload.get("status") or 0)
         if status == 2:
