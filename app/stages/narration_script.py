@@ -8,7 +8,11 @@ import requests
 from .. import jobstore
 from ..config import settings
 from .llm_json import parse_json_object
-from . import zhuque_client
+from . import safety_audit, zhuque_client
+
+
+HTTP = requests.Session()
+HTTP.trust_env = False
 
 MAX_RETRIES = 2
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
@@ -169,7 +173,7 @@ def _safety_prompt(prompt: str) -> str:
 
 
 def _call_llm(prompt: str) -> dict:
-    resp = requests.post(
+    resp = HTTP.post(
         f"{settings.llm.base_url}/chat/completions",
         headers={
             "Authorization": f"Bearer {settings.llm.api_key}",
@@ -319,6 +323,10 @@ def run(job: dict, jdir: Path) -> None:
     if perspective_code not in PERSPECTIVE_LABELS:
         perspective_code = "third_person"
     perspective = PERSPECTIVE_LABELS[perspective_code]
+    safety_exclusions = safety_audit.exclusions_prompt(job, jdir)
+    subtitle_timeline = "\n".join(parts)
+    if safety_exclusions:
+        subtitle_timeline += "\n\n" + safety_exclusions
     prompt = PROMPT_TEMPLATE.format(
         target_seconds=int(target),
         style=style,
@@ -327,7 +335,7 @@ def run(job: dict, jdir: Path) -> None:
         language_name=language["name"],
         language_code=language["locale"],
         line_rule=language["line_rule"],
-        subtitles="\n".join(parts),
+        subtitles=subtitle_timeline,
     )
     zhuque_variables = {
         "target_language_name": language["name"],
@@ -339,7 +347,7 @@ def run(job: dict, jdir: Path) -> None:
         "line_rule": language["line_rule"],
         "min_spoken_units": min_words,
         "max_spoken_units": max_words,
-        "subtitle_timeline": "\n".join(parts),
+        "subtitle_timeline": subtitle_timeline,
     }
     prompt += (
         f"\n\nLength control:\n"
@@ -389,6 +397,21 @@ def run(job: dict, jdir: Path) -> None:
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
         plan, normalize_note = _normalize_plan(plan)
+        if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
+            before = len(plan.get("lines") or [])
+            plan["lines"] = [
+                line for line in (plan.get("lines") or [])
+                if not safety_audit.overlaps_block(
+                    job,
+                    jdir,
+                    int(line.get("video", 0)),
+                    float(line.get("source_start", 0)),
+                    float(line.get("source_end", 0)),
+                )
+            ]
+            removed = before - len(plan["lines"])
+            if removed:
+                normalize_note = "；".join(filter(None, [normalize_note, f"已移除 {removed} 句风险画面对应解说"]))
         last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code)
         if not last_problems:
             plan["language"] = language["locale"]

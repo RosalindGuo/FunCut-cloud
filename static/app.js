@@ -4,7 +4,11 @@ let currentUser = null;
 let currentCredits = null;
 let authMode = "login";
 let orderedVideoFiles = [];
+let draggedVideoIndex = null;
+const videoMetadata = new Map();
 let bgmLibrary = { categories: [], tracks: [] };
+let allJobs = [];
+let recordsScope = "active";
 
 const AUTH_COPY = {
   login: {
@@ -49,7 +53,8 @@ function setAuthed(user) {
   const authed = !!user;
   $("#auth-entry-btn").style.display = authed ? "none" : "";
   $("#admin-link").style.display = authed && user.role === "admin" ? "" : "none";
-  document.querySelector(".side-stack").style.display = authed ? "" : "none";
+  document.querySelector(".side-stack").style.display = "grid";
+  $("#history-card").style.display = authed ? "" : "none";
   $("#user-pill").style.display = authed ? "flex" : "none";
   $("#user-email").textContent = authed ? user.email : "";
   if (!authed) {
@@ -57,6 +62,7 @@ function setAuthed(user) {
     updateCreditUI(null);
     $("#job-list").innerHTML = '<li class="dim">登录后查看我的任务</li>';
     $("#progress-card").style.display = "none";
+    switchWorkspaceView("create", "create-card");
     if (evtSource) evtSource.close();
   } else {
     closeAuthModal();
@@ -155,6 +161,7 @@ function updateBillingPreview() {
   $("#billing-rule").textContent = `${billing.title}：${billing.rule}`;
   const balance = Number(currentCredits?.balance || 0);
   $("#billing-preview").classList.toggle("insufficient", !!currentUser && balance < billing.amount);
+  updateLaunchSummary();
 }
 
 function renderPlans(plans) {
@@ -208,20 +215,16 @@ async function loadCreditsPanel() {
   }
 }
 
-async function openCreditsModal() {
+async function openCreditsPage() {
   if (!currentUser) {
     openAuthModal("login", "请先登录或注册后查看积分");
     return;
   }
-  $("#credits-modal").style.display = "grid";
+  switchWorkspaceView("credits");
   $("#topup-plans").innerHTML = '<div class="plan-card"><strong>加载中...</strong><small>正在读取积分套餐</small></div>';
   $("#membership-plans").innerHTML = "";
   $("#credit-ledger").innerHTML = '<li class="dim">加载中...</li>';
   await loadCreditsPanel();
-}
-
-function closeCreditsModal() {
-  $("#credits-modal").style.display = "none";
 }
 
 const NARRATION_VOICE_OPTIONS = [
@@ -265,6 +268,76 @@ function selectedBgmSource() {
   return document.querySelector('input[name="bgm_source_choice"]:checked')?.value || "library";
 }
 
+function updateLaunchSummary() {
+  const form = $("#job-form");
+  if (!form || !$("#launch-card")) return;
+  const mode = currentMode();
+  const modeCopy = MODE_COPY[mode] || MODE_COPY.plot;
+  const files = orderedVideoFiles.length || form.videos?.files?.length || 0;
+  const modeIcons = { plot: "🎬", narration: "🎙️", beat: "🥁" };
+  const source = selectedBgmSource();
+  const bgmLabel = source === "none"
+    ? "不使用"
+    : source === "upload"
+      ? "本地上传"
+      : (currentBgmTrack()?.title || "系统曲库");
+  const enhancements = [];
+  if (form.keep_vocals?.checked) enhancements.push("保留人声");
+  if (form.mask_enabled?.checked) enhancements.push("字幕遮盖");
+  if (form.enable_safety_audit?.checked) enhancements.push("发布安全审核");
+  if (form.dedupe_enabled?.checked) enhancements.push("去重");
+  if (mode === "narration" && form.generate_narration_subtitles?.value === "true") {
+    enhancements.push("解说字幕");
+  }
+
+  const metadata = orderedVideoFiles.map((file) => videoMetadata.get(videoFileKey(file))).filter(Boolean);
+  const totalDuration = metadata.reduce((sum, item) => sum + (item.duration || 0), 0);
+  const pendingCount = metadata.filter((item) => item.status === "pending").length;
+  const failedCount = metadata.filter((item) => item.status === "error").length;
+  const issues = [];
+  if (!files) issues.push("请先上传视频素材");
+  if (pendingCount) issues.push(`正在检查 ${pendingCount} 个视频素材`);
+  if (failedCount) issues.push(`${failedCount} 个视频无法读取，请移除后重新上传`);
+  if (source === "upload" && !form.bgm?.files?.length) issues.push("请选择需要上传的 BGM 文件");
+  const isChecking = pendingCount > 0;
+  const isReady = files > 0 && !issues.length;
+
+  $("#launch-card").dataset.mode = mode;
+  $("#launch-mode-title").textContent = modeCopy.title;
+  $("#launch-duration").textContent = `${Math.max(5, Number(form.target_duration?.value || 30))} 秒`;
+  $("#launch-orientation").textContent = form.orientation?.value === "landscape" ? "横屏 16:9" : "竖屏 9:16";
+  $("#launch-bgm").textContent = bgmLabel;
+  $("#launch-enhancements").textContent = enhancements.length ? enhancements.join("、") : "未开启";
+  $("#launch-materials").textContent = files
+    ? `${files} 个${totalDuration ? ` · ${formatDuration(totalDuration)}` : ""}`
+    : "0 个";
+  $("#launch-credits").textContent = `${estimateBilling().amount} 积分`;
+  $(".launch-preview .preview-clap").textContent = modeIcons[mode] || "🎬";
+  $("#launch-preview-copy").textContent = files
+    ? (isChecking ? "正在读取素材信息" : `已选择 ${files} 个视频素材`)
+    : "上传素材后即可开始处理";
+  const readyBadge = $(".launch-ready");
+  readyBadge.textContent = isReady
+    ? "可提交"
+    : isChecking
+      ? "检查素材"
+      : !files
+        ? "待上传素材"
+        : failedCount
+          ? "素材异常"
+          : source === "upload" && !form.bgm?.files?.length
+            ? "待上传 BGM"
+            : "待检查";
+  readyBadge.classList.toggle("is-ready", isReady);
+  readyBadge.classList.toggle("has-issues", !isReady && !isChecking);
+  $("#launch-check-count").textContent = isReady ? "配置完整" : `${issues.length} 项待完成`;
+  $("#launch-check-list").innerHTML = isReady
+    ? "<li>素材与必要配置均已就绪</li>"
+    : issues.map((issue) => `<li>${escapeHtml(issue)}</li>`).join("");
+  $("#launch-check").classList.toggle("is-ready", isReady);
+  $("#submit-btn").disabled = !isReady;
+}
+
 function recommendedBgmCategory(mode = currentMode()) {
   const style = $("#job-form").narration_style?.value;
   if (mode === "beat") return "beat";
@@ -277,6 +350,77 @@ function getPrimaryVideoFile() {
   return orderedVideoFiles[0] || $("#job-form").videos.files[0];
 }
 
+function videoFileKey(file) {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
+function formatFileSize(bytes) {
+  const mb = bytes / 1024 / 1024;
+  return mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`;
+}
+
+function inspectVideoFile(file) {
+  const key = videoFileKey(file);
+  videoMetadata.set(key, { status: "pending" });
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    const objectUrl = URL.createObjectURL(file);
+    let settled = false;
+    const finish = (data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      URL.revokeObjectURL(objectUrl);
+      videoMetadata.set(key, data);
+      resolve(data);
+    };
+    const capture = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 192;
+        canvas.height = 108;
+        const ctx = canvas.getContext("2d");
+        const sourceRatio = video.videoWidth / video.videoHeight;
+        const targetRatio = canvas.width / canvas.height;
+        let sx = 0;
+        let sy = 0;
+        let sw = video.videoWidth;
+        let sh = video.videoHeight;
+        if (sourceRatio > targetRatio) {
+          sw = video.videoHeight * targetRatio;
+          sx = (video.videoWidth - sw) / 2;
+        } else {
+          sh = video.videoWidth / targetRatio;
+          sy = (video.videoHeight - sh) / 2;
+        }
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        finish({
+          status: "ready",
+          duration: Number(video.duration || 0),
+          width: video.videoWidth,
+          height: video.videoHeight,
+          thumbnail: canvas.toDataURL("image/jpeg", 0.78),
+        });
+      } catch {
+        finish({ status: "ready", duration: Number(video.duration || 0), width: video.videoWidth, height: video.videoHeight });
+      }
+    };
+    const timer = setTimeout(() => finish({ status: "error" }), 12000);
+    video.addEventListener("error", () => finish({ status: "error" }), { once: true });
+    video.addEventListener("loadedmetadata", () => {
+      if (!Number.isFinite(video.duration) || !video.videoWidth || !video.videoHeight) {
+        finish({ status: "error" });
+        return;
+      }
+      video.addEventListener("seeked", capture, { once: true });
+      video.currentTime = Math.min(Math.max(video.duration * 0.12, 0.05), Math.max(video.duration - 0.05, 0.05));
+    }, { once: true });
+    video.preload = "metadata";
+    video.muted = true;
+    video.src = objectUrl;
+  });
+}
+
 function renderVideoOrder() {
   const panel = $("#video-order-panel");
   const list = $("#video-order-list");
@@ -286,20 +430,43 @@ function renderVideoOrder() {
     return;
   }
   panel.style.display = "";
-  list.innerHTML = orderedVideoFiles.map((file, index) => `
-    <li>
-      <span class="order-index">视频 ${index + 1}</span>
-      <span class="order-name" title="${file.name}">${file.name}</span>
-      <span class="order-size">${(file.size / 1024 / 1024).toFixed(1)} MB</span>
-      <button type="button" class="order-btn" data-order-move="${index}" data-dir="-1" ${index === 0 ? "disabled" : ""}>上移</button>
-      <button type="button" class="order-btn" data-order-move="${index}" data-dir="1" ${index === orderedVideoFiles.length - 1 ? "disabled" : ""}>下移</button>
+  list.innerHTML = orderedVideoFiles.map((file, index) => {
+    const meta = videoMetadata.get(videoFileKey(file)) || { status: "pending" };
+    const detail = meta.status === "ready"
+      ? `${formatDuration(meta.duration)} · ${meta.width}×${meta.height} · ${formatFileSize(file.size)}`
+      : meta.status === "error"
+        ? `无法读取 · ${formatFileSize(file.size)}`
+        : `正在读取 · ${formatFileSize(file.size)}`;
+    const statusLabel = meta.status === "ready" ? "可用" : meta.status === "error" ? "异常" : "检查中";
+    const thumbStyle = meta.thumbnail ? ` style="background-image:url('${meta.thumbnail}')"` : "";
+    return `
+    <li draggable="true" data-video-index="${index}" class="video-file-card ${meta.status}">
+      <span class="drag-handle" title="拖拽排序">⋮⋮</span>
+      <span class="video-thumb"${thumbStyle}><i>${meta.thumbnail ? "" : "🎬"}</i></span>
+      <span class="video-file-info">
+        <strong title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</strong>
+        <small>${detail}</small>
+      </span>
+      <span class="media-status">${statusLabel}</span>
+      <span class="order-actions">
+        <button type="button" class="order-btn" data-order-move="${index}" data-dir="-1" title="上移" aria-label="上移" ${index === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" class="order-btn" data-order-move="${index}" data-dir="1" title="下移" aria-label="下移" ${index === orderedVideoFiles.length - 1 ? "disabled" : ""}>↓</button>
+        <button type="button" class="order-btn remove" data-video-remove="${index}" title="移除素材" aria-label="移除素材">×</button>
+      </span>
     </li>
-  `).join("");
+  `; }).join("");
 }
 
 function syncOrderedVideosFromInput() {
   orderedVideoFiles = Array.from($("#job-form").videos.files || []);
+  videoMetadata.clear();
+  for (const file of orderedVideoFiles) videoMetadata.set(videoFileKey(file), { status: "pending" });
   renderVideoOrder();
+  updateLaunchSummary();
+  Promise.all(orderedVideoFiles.map(inspectVideoFile)).then(() => {
+    renderVideoOrder();
+    updateLaunchSummary();
+  });
 }
 
 function moveOrderedVideo(index, dir) {
@@ -307,6 +474,23 @@ function moveOrderedVideo(index, dir) {
   if (next < 0 || next >= orderedVideoFiles.length) return;
   [orderedVideoFiles[index], orderedVideoFiles[next]] = [orderedVideoFiles[next], orderedVideoFiles[index]];
   renderVideoOrder();
+  updateLaunchSummary();
+  if ($("#mask-toggle").checked) loadMaskPreview();
+  if ($("#dedupe-toggle").checked) loadDedupePreview();
+}
+
+function syncNativeVideoInput() {
+  const transfer = new DataTransfer();
+  for (const file of orderedVideoFiles) transfer.items.add(file);
+  $("#job-form").videos.files = transfer.files;
+}
+
+function removeOrderedVideo(index) {
+  const [removed] = orderedVideoFiles.splice(index, 1);
+  if (removed) videoMetadata.delete(videoFileKey(removed));
+  syncNativeVideoInput();
+  renderVideoOrder();
+  updateLaunchSummary();
   if ($("#mask-toggle").checked) loadMaskPreview();
   if ($("#dedupe-toggle").checked) loadDedupePreview();
 }
@@ -392,9 +576,19 @@ for (const radio of document.querySelectorAll('input[name="mode"]')) {
 $("#job-form").target_narration_language?.addEventListener("change", updateVoiceOptions);
 $("#job-form").narration_subtitle_position?.addEventListener("change", updateSubtitlePreview);
 $("#job-form").narration_subtitle_size?.addEventListener("change", updateSubtitlePreview);
-$("#job-form").orientation?.addEventListener("change", updateSubtitlePreview);
+$("#job-form").generate_narration_subtitles?.addEventListener("change", updateLaunchSummary);
+$("#job-form").orientation?.addEventListener("change", () => {
+  updateSubtitlePreview();
+  updateLaunchSummary();
+});
 $("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
 $("#job-form").narration_style?.addEventListener("change", applyBgmRecommendation);
+$("#job-form").keep_vocals?.addEventListener("change", updateLaunchSummary);
+$("#safety-audit-toggle")?.addEventListener("change", (event) => {
+  $("#safety-audit-card")?.classList.toggle("is-disabled", !event.target.checked);
+  if ($("#safety-audit-state")) $("#safety-audit-state").textContent = event.target.checked ? "已开启" : "已关闭";
+  updateLaunchSummary();
+});
 
 $("#auth-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -410,9 +604,53 @@ $("#logout-btn").addEventListener("click", async () => {
 $("#auth-entry-btn").addEventListener("click", () => openAuthModal("login"));
 $("#auth-close-btn").addEventListener("click", closeAuthModal);
 $("#auth-backdrop").addEventListener("click", closeAuthModal);
-$("#credits-entry-btn").addEventListener("click", openCreditsModal);
-$("#credits-close-btn").addEventListener("click", closeCreditsModal);
-$("#credits-backdrop").addEventListener("click", closeCreditsModal);
+$("#credits-entry-btn").addEventListener("click", openCreditsPage);
+
+function switchWorkspaceView(view = "create", targetId = "") {
+  const records = view === "records";
+  const credits = view === "credits";
+  $("#create-view").style.display = records || credits ? "none" : "grid";
+  $("#records-view").style.display = records ? "block" : "none";
+  $("#credits-view").style.display = credits ? "block" : "none";
+  const pageCopy = records
+    ? ["任务中心", "查看进行中任务与历史成片"]
+    : credits
+      ? ["积分中心", "余额、套餐与积分流水"]
+      : ["创作工作台", "短剧二创 AI 剪辑"];
+  $("#workspace-page-title").textContent = pageCopy[0];
+  $("#workspace-page-subtitle").textContent = pageCopy[1];
+  for (const navItem of document.querySelectorAll(".sidebar-item")) navItem.classList.remove("active");
+  const activeSelector = `[data-workspace-view="${view}"]`;
+  document.querySelector(activeSelector)?.classList.add("active");
+  if (records) {
+    refreshJobList();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  if (credits) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  const target = targetId ? document.getElementById(targetId) : null;
+  if (target && getComputedStyle(target).display !== "none") {
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+for (const item of document.querySelectorAll("[data-workspace-view]")) {
+  item.addEventListener("click", () => {
+    if (item.dataset.authRequired === "true" && !currentUser) {
+      const noun = item.dataset.workspaceView === "credits" ? "积分" : "任务";
+      openAuthModal("login", `请先登录或注册后查看${noun}`);
+      return;
+    }
+    switchWorkspaceView(item.dataset.workspaceView, item.dataset.workspaceTarget || "");
+    if (item.dataset.workspaceView === "credits") loadCreditsPanel();
+  });
+}
+$("#credits-refresh-btn")?.addEventListener("click", loadCreditsPanel);
 
 async function loadBgmLibrary() {
   try {
@@ -459,6 +697,7 @@ function renderBgmTracks() {
     select.value = tracks[0].id;
   }
   updateBgmLicenseNote();
+  updateLaunchSummary();
 }
 
 function currentBgmTrack() {
@@ -487,13 +726,17 @@ function updateBgmSourcePanels() {
   const audio = $("#bgm-audio");
   audio.pause();
   if (source !== "library") audio.removeAttribute("src");
+  updateLaunchSummary();
 }
 
 for (const radio of document.querySelectorAll('input[name="bgm_source_choice"]')) {
   radio.addEventListener("change", updateBgmSourcePanels);
 }
 $("#bgm-category")?.addEventListener("change", renderBgmTracks);
-$("#bgm-track")?.addEventListener("change", updateBgmLicenseNote);
+$("#bgm-track")?.addEventListener("change", () => {
+  updateBgmLicenseNote();
+  updateLaunchSummary();
+});
 $("#bgm-preview-btn")?.addEventListener("click", () => {
   const track = currentBgmTrack();
   if (!track?.available || !track.audio_url) return;
@@ -558,13 +801,57 @@ document.querySelector("[name=videos]").addEventListener("change", () => {
   syncOrderedVideosFromInput();
   if ($("#mask-toggle").checked) loadMaskPreview();
   if ($("#dedupe-toggle").checked) loadDedupePreview();
+  updateLaunchSummary();
 });
 
 $("#video-order-list").addEventListener("click", (e) => {
+  const removeBtn = e.target.closest("[data-video-remove]");
+  if (removeBtn) {
+    removeOrderedVideo(Number(removeBtn.dataset.videoRemove));
+    return;
+  }
   const btn = e.target.closest("[data-order-move]");
   if (!btn) return;
   moveOrderedVideo(Number(btn.dataset.orderMove), Number(btn.dataset.dir));
 });
+
+$("#video-order-list").addEventListener("dragstart", (e) => {
+  const item = e.target.closest("[data-video-index]");
+  if (!item) return;
+  draggedVideoIndex = Number(item.dataset.videoIndex);
+  item.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+});
+
+$("#video-order-list").addEventListener("dragover", (e) => {
+  const item = e.target.closest("[data-video-index]");
+  if (!item || draggedVideoIndex === null) return;
+  e.preventDefault();
+  for (const el of $("#video-order-list").children) el.classList.remove("drag-over");
+  item.classList.add("drag-over");
+});
+
+$("#video-order-list").addEventListener("drop", (e) => {
+  const item = e.target.closest("[data-video-index]");
+  if (!item || draggedVideoIndex === null) return;
+  e.preventDefault();
+  const targetIndex = Number(item.dataset.videoIndex);
+  const [file] = orderedVideoFiles.splice(draggedVideoIndex, 1);
+  orderedVideoFiles.splice(targetIndex, 0, file);
+  draggedVideoIndex = null;
+  renderVideoOrder();
+  updateLaunchSummary();
+  if ($("#mask-toggle").checked) loadMaskPreview();
+  if ($("#dedupe-toggle").checked) loadDedupePreview();
+});
+
+$("#video-order-list").addEventListener("dragend", () => {
+  draggedVideoIndex = null;
+  for (const el of $("#video-order-list").children) el.classList.remove("dragging", "drag-over");
+});
+
+$("#job-form").bgm?.addEventListener("change", updateLaunchSummary);
+$("#job-form").outro?.addEventListener("change", updateLaunchSummary);
 
 let drag = null;
 function stageRect() { return stage.getBoundingClientRect(); }
@@ -596,6 +883,7 @@ maskBox.addEventListener("pointerup", () => { drag = null; });
 $("#mask-toggle").addEventListener("change", (e) => {
   $("#mask-params").style.display = e.target.checked ? "grid" : "none";
   if (e.target.checked) loadMaskPreview();
+  updateLaunchSummary();
 });
 
 const dedupeState = { x: 65, y: 8, w: 25, h: 25 };
@@ -721,6 +1009,7 @@ $("#dedupe-toggle").addEventListener("change", (e) => {
   $("#dedupe-params").style.display = e.target.checked ? "grid" : "none";
   if (e.target.checked) loadDedupePreview();
   updateDedupeMeta();
+  updateLaunchSummary();
 });
 $("#overlay-toggle").addEventListener("change", () => {
   loadDedupePreview();
@@ -791,7 +1080,7 @@ $("#job-form").addEventListener("submit", async (e) => {
   }
   const billing = estimateBilling();
   if (Number(currentCredits?.balance || 0) < billing.amount) {
-    await openCreditsModal();
+    await openCreditsPage();
     alert(`积分不足，本次预计消耗 ${billing.amount} 积分，请联系管理员加积分或等待支付开放。`);
     return;
   }
@@ -834,6 +1123,7 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");
   fd.append("keep_vocals", form.keep_vocals.checked);
   fd.append("enable_asr", form.enable_asr.checked);
+  fd.append("enable_safety_audit", form.enable_safety_audit?.checked || false);
   fd.append("mask_enabled", form.mask_enabled.checked);
   for (const k of ["mask_x", "mask_y", "mask_w", "mask_h"]) fd.append(k, form[k].value);
   fd.append("dedupe_enabled", form.dedupe_enabled.checked);
@@ -875,6 +1165,7 @@ $("#job-form").addEventListener("submit", async (e) => {
 
 function watchJob(id) {
   if (evtSource) evtSource.close();
+  switchWorkspaceView("create", "progress-card");
   $("#progress-card").style.display = "";
   $("#job-id").textContent = id;
   $("#result-area").innerHTML = "";
@@ -942,14 +1233,15 @@ function visibleStageNames(job) {
   const mode = job.options?.mode || "beat";
   const keepVocals = Boolean(job.options?.keep_vocals);
   const enableAsr = Boolean(job.options?.enable_asr);
+  const safetyAudit = Boolean(job.options?.enable_safety_audit);
   const routes = {
     plot: ["probe", "audio_prep", "subtitles", "plot_analysis", "script", "render"],
     narration: ["probe", "audio_prep", "subtitles", "plot_analysis", "narration_script", "tts", "script", "render"],
-    beat: ["probe", "audio_prep", "highlights", "beats", "script", "render"],
+    beat: ["probe", "audio_prep", "highlights", "beats", ...(enableAsr ? ["subtitles"] : []), "script", "render"],
   };
   const names = [...(routes[mode] || routes.beat)];
   if (keepVocals) names.splice(2, 0, "separate");
-  if (mode === "beat" && enableAsr) names.splice(names.indexOf("script"), 0, "subtitles");
+  if (safetyAudit) names.splice(names.indexOf("plot_analysis") >= 0 ? names.indexOf("plot_analysis") : names.indexOf("script"), 0, "safety_audit");
   return names;
 }
 
@@ -957,21 +1249,22 @@ function userStageGroups(job) {
   const mode = job.options?.mode || "beat";
   const keepVocals = Boolean(job.options?.keep_vocals);
   const enableAsr = Boolean(job.options?.enable_asr);
+  const safetyAudit = Boolean(job.options?.enable_safety_audit);
   const defs = {
     narration: [
-      { title: "素材分析", stages: ["probe", "audio_prep", "subtitles"], idle: "正在分析素材内容", running: "正在识别素材内容" },
+      { title: "素材分析", stages: ["probe", "audio_prep", "subtitles", ...(safetyAudit ? ["safety_audit"] : [])], idle: "正在分析素材内容", running: "正在识别素材内容" },
       { title: "剧情理解", stages: ["plot_analysis"], idle: "正在理解剧情脉络", running: "正在整理剧情重点" },
       { title: "解说生成", stages: ["narration_script", "tts"], idle: "正在生成解说和配音", running: "正在生成解说和配音" },
       { title: "视频合成", stages: ["script", "render"], idle: "正在合成画面、字幕和声音", running: "正在合成视频" },
     ],
     plot: [
-      { title: "素材分析", stages: ["probe", "audio_prep", ...(keepVocals ? ["separate"] : [])], idle: "正在分析素材内容", running: "正在准备素材和声音" },
+      { title: "素材分析", stages: ["probe", "audio_prep", ...(keepVocals ? ["separate"] : []), ...(safetyAudit ? ["safety_audit"] : [])], idle: "正在分析素材内容", running: "正在准备素材和声音" },
       { title: "剧情筛选", stages: ["subtitles", "plot_analysis"], idle: "正在筛选高光剧情", running: "正在筛选高光剧情" },
       { title: "剪辑生成", stages: ["script"], idle: "正在生成剪辑方案", running: "正在生成剪辑方案" },
       { title: "视频合成", stages: ["render"], idle: "正在合成视频", running: "正在合成视频" },
     ],
     beat: [
-      { title: "素材分析", stages: ["probe", "audio_prep", ...(enableAsr ? ["subtitles"] : [])], idle: "正在分析素材内容", running: "正在准备素材" },
+      { title: "素材分析", stages: ["probe", "audio_prep", ...(enableAsr ? ["subtitles"] : []), ...(safetyAudit ? ["safety_audit"] : [])], idle: "正在分析素材内容", running: "正在准备素材" },
       { title: "节奏分析", stages: ["highlights", "beats"], idle: "正在分析节奏和画面", running: "正在分析节奏和画面" },
       { title: "剪辑生成", stages: ["script"], idle: "正在匹配视频片段", running: "正在匹配视频片段" },
       { title: "视频合成", stages: ["render"], idle: "正在合成视频", running: "正在合成视频" },
@@ -1091,26 +1384,89 @@ function renderResult(job) {
 async function refreshJobList() {
   const ul = $("#job-list");
   try {
-    const jobs = await (await apiFetch("/api/jobs")).json();
-    ul.innerHTML = jobs.length ? "" : '<li class="dim">暂无任务</li>';
-    for (const j of jobs.slice(0, 20)) {
-      const li = document.createElement("li");
-      const mode = j.options?.mode || j.mode || "beat";
-      const billing = j.billing?.amount ? `${j.billing.amount}积分` : "";
-      const duration = j.duration_seconds ? ` · ${formatDuration(j.duration_seconds)}` : "";
-      li.className = "job-row";
-      li.innerHTML = `<div class="job-info">
-          <div class="job-topline"><span class="job-mode">${escapeHtml(modeLabel(mode))}</span><span class="mono">${j.id}</span></div>
-          <small>${escapeHtml(j.created_at || "")}${billing ? " · " + escapeHtml(billing) : ""}${duration}</small>
-        </div>
-        <span class="badge ${statusClass(j.status)}">${statusText(j.status)}</span>`;
-      li.onclick = () => watchJob(j.id);
-      ul.appendChild(li);
-    }
+    allJobs = await (await apiFetch("/api/jobs")).json();
+    updateTaskCounts();
+    renderFilteredJobList();
   } catch {
-    ul.innerHTML = '<li class="dim">加载失败</li>';
+    allJobs = [];
+    ul.innerHTML = '<li class="records-empty">任务记录加载失败，请稍后刷新</li>';
+    $("#records-count").textContent = "加载失败";
   }
 }
+
+function isActiveJob(job) {
+  return !["done", "failed"].includes(job.status);
+}
+
+function updateTaskCounts() {
+  const activeCount = allJobs.filter(isActiveJob).length;
+  $("#active-tab-count").textContent = activeCount;
+  $("#all-tab-count").textContent = allJobs.length;
+  $("#active-job-count").textContent = activeCount;
+  $("#active-job-count").style.display = activeCount ? "inline-grid" : "none";
+}
+
+function renderFilteredJobList() {
+  const ul = $("#job-list");
+  if (!ul) return;
+  const keyword = ($("#records-search")?.value || "").trim().toLowerCase();
+  const modeFilter = $("#records-mode-filter")?.value || "all";
+  const statusFilter = $("#records-status-filter")?.value || "all";
+  const jobs = allJobs.filter((job) => {
+    const mode = job.options?.mode || job.mode || "beat";
+    const scopeMatch = recordsScope === "all" || isActiveJob(job);
+    const keywordMatch = !keyword || String(job.id || "").toLowerCase().includes(keyword);
+    const modeMatch = modeFilter === "all" || mode === modeFilter;
+    const statusMatch = statusFilter === "all"
+      || (statusFilter === "active" && !["done", "failed"].includes(job.status))
+      || job.status === statusFilter;
+    return scopeMatch && keywordMatch && modeMatch && statusMatch;
+  });
+  $("#records-count").textContent = `${jobs.length} 条任务`;
+  if (!jobs.length) {
+    ul.innerHTML = `<li class="records-empty">${allJobs.length ? "没有符合筛选条件的任务" : "暂无任务记录"}</li>`;
+    return;
+  }
+  ul.innerHTML = jobs.map((job) => {
+    const mode = job.options?.mode || job.mode || "beat";
+    const billing = job.billing?.amount ? `${job.billing.amount} 积分` : "未计费";
+    const duration = job.duration_seconds ? formatDuration(job.duration_seconds) : "-";
+    return `<li class="record-row" data-job-id="${escapeHtml(job.id)}" tabindex="0">
+      <div class="record-task"><strong class="mono">${escapeHtml(job.id)}</strong><small>点击查看任务详情</small></div>
+      <span class="job-mode">${escapeHtml(modeLabel(mode))}</span>
+      <time>${escapeHtml(job.created_at || "-")}</time>
+      <span class="record-usage">${escapeHtml(billing)}<small>${duration}</small></span>
+      <span class="badge ${statusClass(job.status)}">${statusText(job.status)}</span>
+      <button type="button" class="record-open" data-open-job="${escapeHtml(job.id)}" title="查看任务" aria-label="查看任务">→</button>
+    </li>`;
+  }).join("");
+}
+
+$("#records-search")?.addEventListener("input", renderFilteredJobList);
+$("#records-mode-filter")?.addEventListener("change", renderFilteredJobList);
+$("#records-status-filter")?.addEventListener("change", renderFilteredJobList);
+$("#records-refresh-btn")?.addEventListener("click", refreshJobList);
+for (const tab of document.querySelectorAll("[data-records-scope]")) {
+  tab.addEventListener("click", () => {
+    recordsScope = tab.dataset.recordsScope;
+    for (const item of document.querySelectorAll("[data-records-scope]")) {
+      item.classList.toggle("active", item === tab);
+    }
+    renderFilteredJobList();
+  });
+}
+$("#job-list")?.addEventListener("click", (event) => {
+  const row = event.target.closest("[data-job-id]");
+  if (row) watchJob(row.dataset.jobId);
+});
+$("#job-list")?.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const row = event.target.closest("[data-job-id]");
+  if (row) {
+    event.preventDefault();
+    watchJob(row.dataset.jobId);
+  }
+});
 
 function modeLabel(mode) {
   return {
@@ -1137,6 +1493,7 @@ function stageName(name) {
     highlights: "高光识别",
     beats: "节拍检测",
     subtitles: "字幕识别",
+    safety_audit: "发布安全审核",
     plot_analysis: "剧情理解",
     narration_script: "解说文案生成",
     tts: "配音生成",

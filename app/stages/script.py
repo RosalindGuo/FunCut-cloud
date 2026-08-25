@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 
+from . import safety_audit
+
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
 DEFAULT_TARGET = 30.0
@@ -186,6 +188,38 @@ def _add_script_notes(job: dict, notes: list[str]) -> None:
     job["stages"]["script"]["message"] = "；".join([existing, *notes] if existing else notes)
 
 
+def _apply_safety_filter(job: dict, jdir: Path, segments: list[dict]) -> tuple[list[dict], str]:
+    opts = job.get("options") or {}
+    if not opts.get("enable_safety_audit") or opts.get("safety_action") != "auto_remove":
+        return segments, ""
+    by_src = {media.get("path"): index for index, media in enumerate(job.get("media") or [])}
+    filtered: list[dict] = []
+    changed = 0
+    for segment in segments:
+        if segment.get("outro"):
+            filtered.append(segment)
+            continue
+        video = by_src.get(segment.get("src"))
+        if video is None:
+            filtered.append(segment)
+            continue
+        start = float(segment.get("start") or 0)
+        end = start + float(segment.get("duration") or 0)
+        fragments = safety_audit.safe_fragments(job, jdir, video, start, end)
+        if len(fragments) == 1 and abs(fragments[0][0] - start) < 0.001 and abs(fragments[0][1] - end) < 0.001:
+            filtered.append(segment)
+            continue
+        changed += 1
+        for frag_start, frag_end in fragments:
+            safe_segment = dict(segment)
+            safe_segment["start"] = round(frag_start, 3)
+            safe_segment["duration"] = round(frag_end - frag_start, 3)
+            filtered.append(safe_segment)
+    if not filtered:
+        raise RuntimeError("发布安全审核移除风险画面后没有可用片段，请更换素材")
+    return filtered, f"发布安全审核已处理 {changed} 个风险片段" if changed else ""
+
+
 def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, str | None]:
     """Narration mode: one target-language narration line drives one source clip."""
     tts = json.loads((jdir / job["artifacts"]["tts"]).read_text(encoding="utf-8"))
@@ -241,7 +275,8 @@ def run(job: dict, jdir: Path) -> None:
         return
     if opts.get("mode") == "plot":
         segments = _plot_segments(job, jdir)
-        _add_script_notes(job, [_protect_dialogue_segments(job, segments), _extend_last_segment_tail(job, segments)])
+        segments, safety_note = _apply_safety_filter(job, jdir, segments)
+        _add_script_notes(job, [safety_note, _protect_dialogue_segments(job, segments), _extend_last_segment_tail(job, segments)])
         _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="plot")
         return
@@ -309,7 +344,8 @@ def run(job: dict, jdir: Path) -> None:
 
     if not segments:
         raise RuntimeError("未能编排出任何片段,请检查素材时长")
-    _add_script_notes(job, [_extend_last_segment_tail(job, segments)])
+    segments, safety_note = _apply_safety_filter(job, jdir, segments)
+    _add_script_notes(job, [safety_note, _extend_last_segment_tail(job, segments)])
     _append_outro(job, segments)
     _finalize(job, jdir, segments, mode="beat")
 

@@ -30,6 +30,7 @@ class ZhuqueSettings:
     narration_task_code: str = ""
     highlight_task_code: str = ""
     tts_task_code: str = ""
+    safety_task_code: str = ""
     audio_process_enabled: bool = False
 
 
@@ -119,6 +120,7 @@ def _load() -> Settings:
             narration_task_code=str(env.get("ZHUQUE_NARRATION_TASK_CODE", zhuque.get("narration_task_code", ""))).strip(),
             highlight_task_code=str(env.get("ZHUQUE_HIGHLIGHT_TASK_CODE", zhuque.get("highlight_task_code", ""))).strip(),
             tts_task_code=str(env.get("ZHUQUE_TTS_TASK_CODE", zhuque.get("tts_task_code", ""))).strip(),
+            safety_task_code=str(env.get("ZHUQUE_SAFETY_TASK_CODE", zhuque.get("safety_task_code", ""))).strip(),
             audio_process_enabled=str(env.get("ZHUQUE_AUDIO_PROCESS_ENABLED", zhuque.get("audio_process_enabled", ZhuqueSettings.audio_process_enabled))).lower() in {"1", "true", "yes", "on"},
         ),
         asr=ASRSettings(

@@ -10,6 +10,10 @@ from ..config import settings
 from . import zhuque_client
 from .llm_json import parse_json_object
 
+
+HTTP = requests.Session()
+HTTP.trust_env = False
+
 MAX_RETRIES = 2
 HOOK_MAX = 3.0
 MIN_SEG = 1.5
@@ -67,7 +71,7 @@ def _srt_to_prompt_lines(srt_text: str, video_index: int) -> str:
 
 
 def _call_llm(prompt: str) -> dict:
-    resp = requests.post(
+    resp = HTTP.post(
         f"{settings.llm.base_url}/chat/completions",
         headers={
             "Authorization": f"Bearer {settings.llm.api_key}",

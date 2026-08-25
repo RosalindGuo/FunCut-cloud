@@ -18,7 +18,7 @@ from .config import settings
 _lock = threading.Lock()
 
 STAGE_ORDER = ["probe", "audio_prep", "separate", "highlights", "beats",
-               "subtitles", "plot_analysis", "narration_script", "tts",
+               "subtitles", "safety_audit", "plot_analysis", "narration_script", "tts",
                "script", "render"]
 
 STAGE_LABELS = {
@@ -28,6 +28,7 @@ STAGE_LABELS = {
     "highlights": "高光识别",
     "beats": "节拍检测",
     "subtitles": "字幕识别",
+    "safety_audit": "发布安全审核",
     "plot_analysis": "剧情理解",
     "narration_script": "解说文案生成",
     "tts": "配音生成",

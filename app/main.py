@@ -202,6 +202,7 @@ async def create_job(
     orientation: str = Form("landscape"),
     enable_asr: bool = Form(False),
     keep_vocals: bool = Form(False),
+    enable_safety_audit: bool = Form(True),
     mask_enabled: bool = Form(False),
     mask_x: float = Form(10), mask_y: float = Form(78),
     mask_w: float = Form(80), mask_h: float = Form(14),
@@ -263,6 +264,15 @@ async def create_job(
             raise HTTPException(400, "剧情混剪需要配置 LLM API Key(config.toml [llm] 段)")
     if mode == "narration" and not _tts_ready():
         raise HTTPException(400, "短剧解说需要配置配音生成服务")
+    safety_audit_ready = bool(
+        settings.zhuque.enabled
+        and settings.zhuque.base_url
+        and settings.zhuque.stream_id
+        and settings.zhuque.safety_task_code
+    )
+    # Keep existing creation flows available during rolling deployments. The
+    # audit becomes active as soon as its Zhuque task code is configured.
+    enable_safety_audit = enable_safety_audit and safety_audit_ready
     clean_text_overlay_content = text_overlay_content.strip()[:120]
     options = {
         "mode": mode,
@@ -270,6 +280,10 @@ async def create_job(
         "orientation": orientation if orientation in ("landscape", "portrait") else "landscape",
         "enable_asr": enable_asr or mode in ("plot", "narration"),
         "keep_vocals": keep_vocals,
+        "enable_safety_audit": enable_safety_audit,
+        "safety_platform": "general",
+        "safety_standard": "community",
+        "safety_action": "auto_remove",
         "mask_enabled": mask_enabled,
         "mask_x": mask_x, "mask_y": mask_y, "mask_w": mask_w, "mask_h": mask_h,
         "bgm_volume": max(0.0, min(bgm_volume, 2.0)),

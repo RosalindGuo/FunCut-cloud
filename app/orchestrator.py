@@ -12,7 +12,7 @@ from . import credits, jobstore
 from .config import settings
 from .stages import (audio_prep, beats, highlights, narration_script,
                      plot_analysis, probe, render, script, separate,
-                     subtitles, tts)
+                     safety_audit, subtitles, tts)
 
 logger = logging.getLogger("clipflow")
 
@@ -26,6 +26,7 @@ _STAGE_FUNCS = {
     "highlights": highlights.run,
     "beats": beats.run,
     "subtitles": subtitles.run,
+    "safety_audit": safety_audit.run,
     "plot_analysis": plot_analysis.run,
     "narration_script": narration_script.run,
     "tts": tts.run,
@@ -104,6 +105,9 @@ def _run_job(job_id: str) -> None:
             if not _asr_ready():
                 jobstore.set_stage(job, stage_name, "skipped", "未配置字幕识别服务")
                 continue
+        if stage_name == "safety_audit" and not job["options"].get("enable_safety_audit"):
+            jobstore.set_stage(job, stage_name, "skipped", "未启用")
+            continue
         # 未开启人声保留或未配置 token 时跳过人声分离
         if stage_name == "separate":
             if not job["options"].get("keep_vocals"):
@@ -135,6 +139,8 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "不支持的任务类型: 15" in message:
+        return "人声分离服务暂不可用，请关闭“保留人声对话”后继续生成，或联系管理员处理。"
     if "安全限制" in message or "data_inspection_failed" in text or "inappropriate content" in text:
         return "素材剧情内容触发安全限制，系统已尝试安全改写但仍未生成成功，请更换素材或减少敏感片段后重试。"
     if stage_name == "subtitles" and ("多次尝试仍失败" in message or "connection reset" in text or "connection aborted" in text):
@@ -149,6 +155,8 @@ def _friendly_error(stage_name: str, message: str) -> str:
         return "网络连接异常，请稍后重试。"
     if "musicdemix" in text or "人声分离" in text:
         return "人声分离失败，请换一条素材或稍后重试。"
+    if stage_name == "safety_audit":
+        return "发布安全审核未完成，请检查审核任务配置或稍后重试。"
     if "llm" in text or "json" in text or stage_name in {"plot_analysis", "narration_script"}:
         return "剧情理解生成失败，请减少素材数量或重新提交任务。"
     if "ffmpeg" in text or "渲染" in text or "exit" in text:

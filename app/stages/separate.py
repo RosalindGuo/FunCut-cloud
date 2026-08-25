@@ -21,6 +21,8 @@ from . import zhuque_client
 POLL_TIMEOUT = 900.0
 ALIYUN_POLL_INTERVAL = 5.0
 MAX_DEMIX_WORKERS = 2
+HTTP = requests.Session()
+HTTP.trust_env = False
 
 
 def _aliyun_env(name: str) -> str:
@@ -52,7 +54,14 @@ def _aliyun_bucket() -> tuple[oss2.Bucket, str, str]:
     bucket_name = _aliyun_env("ALIYUN_OSS_BUCKET")
     region = _aliyun_env("ALIYUN_REGION")
     auth = oss2.Auth(access_key_id, access_key_secret)
-    bucket = oss2.Bucket(auth, f"https://oss-{region}.aliyuncs.com", bucket_name)
+    session = oss2.Session()
+    session.session.trust_env = False
+    bucket = oss2.Bucket(
+        auth,
+        f"https://oss-{region}.aliyuncs.com",
+        bucket_name,
+        session=session,
+    )
     return bucket, bucket_name, region
 
 
@@ -131,7 +140,7 @@ def _run_zhuque_audio_process(src_audio: Path, dst: Path, job_id: str, index: in
             container="wav",
         )
         result_url = result_urls[0]
-        with requests.get(result_url, stream=True, timeout=min(120, settings.zhuque.timeout)) as resp:
+        with HTTP.get(result_url, stream=True, timeout=min(120, settings.zhuque.timeout)) as resp:
             if resp.status_code >= 400:
                 raise RuntimeError(f"Zhuque audio result download failed {resp.status_code}: {resp.text[:300]}")
             with dst.open("wb") as fh:

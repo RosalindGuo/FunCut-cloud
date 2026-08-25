@@ -12,6 +12,10 @@ from ..config import settings
 from . import zhuque_client
 
 
+HTTP = requests.Session()
+HTTP.trust_env = False
+
+
 VOICE_PRESETS = {
     # ElevenLabs fallback presets.
     "english_female": "21m00Tcm4TlvDq8ikWAM",
@@ -149,7 +153,7 @@ def _qwen_instruction(job: dict, language_type: str) -> str:
 
 
 def _synthesize_elevenlabs(text: str, voice_id: str, out: Path) -> dict:
-    resp = requests.post(
+    resp = HTTP.post(
         f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
         headers=_headers(),
         json={
@@ -202,7 +206,7 @@ def _synthesize_aliyun_qwen(text: str, language: str, voice: str, out: Path, job
     resp = None
     for attempt in range(ALIYUN_TTS_RETRIES + 1):
         try:
-            resp = requests.post(
+            resp = HTTP.post(
                 "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
                 headers={
                     "Authorization": f"Bearer {api_key}",
@@ -232,7 +236,7 @@ def _synthesize_aliyun_qwen(text: str, language: str, voice: str, out: Path, job
     if not audio_url:
         raise RuntimeError(f"Aliyun TTS 未返回音频 URL: {json.dumps(data, ensure_ascii=False)[:500]}")
 
-    wav_resp = requests.get(audio_url, timeout=ALIYUN_TTS_TIMEOUT)
+    wav_resp = HTTP.get(audio_url, timeout=ALIYUN_TTS_TIMEOUT)
     if wav_resp.status_code >= 400:
         raise RuntimeError(f"Aliyun TTS 音频下载失败: HTTP {wav_resp.status_code}")
 
@@ -321,7 +325,7 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
     if not audio_url:
         raise RuntimeError(f"Zhuque TTS 未返回音频 URL: {json.dumps(result, ensure_ascii=False)[:500]}")
 
-    audio_resp = requests.get(audio_url, timeout=settings.zhuque.timeout)
+    audio_resp = HTTP.get(audio_url, timeout=settings.zhuque.timeout)
     if audio_resp.status_code >= 400:
         raise RuntimeError(f"Zhuque TTS 音频下载失败: HTTP {audio_resp.status_code}")
 

@@ -24,6 +24,39 @@ uv run uvicorn app.main:app --port 8000   # 启动
 
 配置在 `config.toml`:ffmpeg 路径、阿里云百炼 API Key、阿里云 IMS/OSS 人声分离参数。
 
+换电脑或重新部署后，先运行全局环境检查，避免在提交任务时才发现缺少配置：
+
+```powershell
+.venv\Scripts\python.exe tools\check_runtime_setup.py
+```
+
+该检查覆盖 FFmpeg、Python 依赖、BGM、字幕识别、剧情与解说 LLM、TTS、人声分离、
+敏感内容检测，以及三个创作模式的提交条件；不会调用付费 API。
+
+## 敏感内容检测配置
+
+敏感内容检测采用“FFmpeg 抽帧联系表 + 朱雀多模态图片理解 + 高风险时间段自动移除”的流程。
+启用前需要在 `config.toml` 或对应环境变量中配置：
+
+- `[app] ffmpeg_path`：FFmpeg 可执行文件路径。
+- `[zhuque] enabled/base_url/stream_id/safety_task_code`：朱雀网关及支持图片输入的审核任务 Code。
+- `[aliyun_ims] access_key_id/access_key_secret/oss_bucket/region`：临时联系表上传所需 OSS 配置。
+
+本地依赖检查（不调用任何外部 API）：
+
+```powershell
+.venv\Scripts\python.exe tools\check_safety_setup.py --local-only
+```
+
+朱雀任务和 OSS 配置完成后的全量检查：
+
+```powershell
+.venv\Scripts\python.exe tools\check_safety_setup.py
+```
+
+完整实测仍需提交一条开启“敏感内容检测”的任务，以验证朱雀任务能够接收多张 `images` URL
+并返回约定的 JSON 结构。审核过程中上传的 OSS 临时图片会在请求结束后自动清理。
+
 > ⚠️ 本机(无独显)必须使用 libx264 软件编码,已在代码中写死。
 > 不要改用 h264_qsv —— Intel 核显驱动会挂起(LiveKernelEvent 141)导致进程崩溃。
 

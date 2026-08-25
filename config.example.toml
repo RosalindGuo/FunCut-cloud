@@ -37,6 +37,8 @@ poll_interval = 2.0
 narration_task_code = "P_7tLkDmWcc16"
 highlight_task_code = "P_Z1USJUrTO3t"
 tts_task_code = "P_0JUbWk1tunc"
+# 发布安全审核需绑定支持图片输入的朱雀多模态任务。
+safety_task_code = ""
 audio_process_enabled = false
 
 [asr]

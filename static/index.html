@@ -4,17 +4,49 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunCut 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=41">
+  <link rel="stylesheet" href="/static/style.css?v=55">
 </head>
 <body>
+  <div class="app-shell">
+    <aside class="primary-sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">🎬</div>
+        <div>
+          <strong>FunCut</strong>
+          <span>AI 剪辑工作台</span>
+        </div>
+      </div>
+      <nav class="sidebar-nav" aria-label="主要功能">
+        <span class="sidebar-label">创作</span>
+        <button type="button" class="sidebar-item active" data-workspace-view="create" data-workspace-target="create-card">
+          <span class="nav-icon">＋</span><span>新建任务</span>
+        </button>
+        <button type="button" class="sidebar-item" data-workspace-view="records" data-auth-required="true">
+          <span class="nav-icon">▤</span><span>任务中心</span><em class="nav-count" id="active-job-count" style="display:none">0</em>
+        </button>
+        <span class="sidebar-label">账户</span>
+        <button type="button" class="sidebar-item" data-workspace-view="credits" data-auth-required="true" id="sidebar-credits-btn">
+          <span class="nav-icon">◇</span><span>积分中心</span>
+        </button>
+        <a id="admin-link" class="sidebar-item admin-link" href="/admin" style="display:none">
+          <span class="nav-icon">⌘</span><span>管理后台</span>
+        </a>
+      </nav>
+      <div class="sidebar-foot">
+        <span>v1.3.0</span>
+        <small>内测版本</small>
+      </div>
+    </aside>
+
+    <div class="app-content">
   <header class="app-header">
-    <div>
-      <h1>🎬 FunCut</h1>
-      <p>短剧二创AI剪辑工作台 · v1.3.0</p>
+    <div class="header-page-title">
+      <span class="mobile-brand">🎬 FunCut</span>
+      <h1 id="workspace-page-title">创作工作台</h1>
+      <p id="workspace-page-subtitle">短剧二创 AI 剪辑</p>
     </div>
     <div class="header-actions">
       <span class="version-pill">内测版</span>
-      <a id="admin-link" class="admin-link" href="/admin" style="display:none">管理后台</a>
       <div id="user-pill" class="user-pill" style="display:none">
         <span id="user-email"></span>
         <button type="button" id="credits-entry-btn" class="pill-action">积分 <strong id="credit-balance">0</strong></button>
@@ -24,37 +56,46 @@
     </div>
   </header>
 
-  <main class="workspace">
+  <main class="workspace workspace-view" id="create-view">
     <section class="card create-card" id="create-card">
-      <div class="section-title">
+      <div class="section-title create-title">
         <div>
           <h2>新建剪辑任务</h2>
-          <p>选择创作模式，上传素材后即可生成成片。</p>
+          <p>按流程完成素材、创作和增强设置。</p>
         </div>
       </div>
 
       <form id="job-form">
         <section class="form-section mode-select-section">
-          <div class="section-label">创作模式</div>
+          <div class="form-section-head">
+            <span class="step-number">01</span>
+            <div>
+              <div class="section-label">选择创作模式</div>
+              <p>不同模式将加载对应的创作参数与处理流程。</p>
+            </div>
+          </div>
           <div id="mode-switch">
             <label class="mode-option mode-plot">
               <input type="radio" name="mode" value="plot" checked>
               <span>
-                <strong>🎬 高光剧情混剪</strong>
+                <i class="mode-icon">🎬</i>
+                <strong>高光剧情混剪</strong>
                 <em>5积分/条</em>
               </span>
             </label>
             <label class="mode-option mode-narration">
               <input type="radio" name="mode" value="narration">
               <span>
-                <strong>🎙️ 短剧解说</strong>
+                <i class="mode-icon">🎙️</i>
+                <strong>短剧解说</strong>
                 <em>10积分/分钟</em>
               </span>
             </label>
             <label class="mode-option mode-beat">
               <input type="radio" name="mode" value="beat">
               <span>
-                <strong>🥁 卡点混剪</strong>
+                <i class="mode-icon">🥁</i>
+                <strong>卡点混剪</strong>
                 <em>3积分/条</em>
               </span>
             </label>
@@ -62,10 +103,10 @@
           <p class="hint" id="plot-hint">剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。</p>
         </section>
 
-        <section class="mode-connector" id="mode-connector">
+        <section class="mode-connector" id="mode-connector" aria-live="polite">
           <div class="connector-line"></div>
           <div class="mode-summary">
-            <span id="mode-summary-kicker">当前模式</span>
+            <span id="mode-summary-kicker">已选择</span>
             <strong id="mode-summary-title">高光剧情混剪</strong>
             <small id="mode-summary-copy">自动识别剧情冲突、反转和高潮片段，生成更适合短剧二创的成片。</small>
           </div>
@@ -77,7 +118,13 @@
         </section>
 
         <section class="form-section mode-config-section">
-          <div class="section-label">基础配置</div>
+          <div class="form-section-head">
+            <span class="step-number">02</span>
+            <div>
+              <div class="section-label">素材与输出</div>
+              <p>上传原始视频并设置成片规格。</p>
+            </div>
+          </div>
           <div class="file-grid media-file-grid">
             <label>视频素材（可多选）
               <input type="file" name="videos" accept="video/*" multiple required>
@@ -119,8 +166,8 @@
           </div>
           <div id="video-order-panel" class="video-order-panel" style="display:none">
             <div class="order-head">
-              <span>剧情理解顺序</span>
-              <small>系统将按下方顺序识别字幕、理解剧情并生成剪辑</small>
+              <span>已选视频素材</span>
+              <small>拖拽卡片可调整剧情理解与剪辑顺序</small>
             </div>
             <ol id="video-order-list"></ol>
           </div>
@@ -144,7 +191,13 @@
         </section>
 
         <section class="form-section mode-panel" id="narration-options" style="display:none">
-          <div class="section-label">短剧解说设置</div>
+          <div class="form-section-head">
+            <span class="step-number">03</span>
+            <div>
+              <div class="section-label">短剧解说设置</div>
+              <p>设置解说语言、声音与字幕样式。</p>
+            </div>
+          </div>
           <div class="row">
             <label>字幕语言
               <select name="subtitle_language">
@@ -232,7 +285,8 @@
 
         <details class="form-section collapsible" open>
           <summary>
-            <span>高级设置</span>
+            <span><b class="summary-icon">＋</b> 增强处理</span>
+            <small>人声、剧情识别与字幕遮盖</small>
           </summary>
           <div class="advanced-body">
             <div class="option-line">
@@ -266,7 +320,8 @@
 
         <details class="form-section collapsible dedupe-section" open>
           <summary>
-            <span>去重处理</span>
+            <span><b class="summary-icon">＋</b> 去重处理</span>
+            <small>画面扰动、素材和文本叠加</small>
           </summary>
           <div class="advanced-body">
             <label class="check strong-check"><input type="checkbox" name="dedupe_enabled" id="dedupe-toggle"> 开启去重处理</label>
@@ -365,6 +420,58 @@
           </div>
         </details>
 
+        <section class="form-section safety-audit-card" id="safety-audit-card">
+          <div class="safety-audit-card-head">
+            <div>
+              <span class="section-kicker">发布安全</span>
+              <h3>敏感内容检测</h3>
+              <p>抽帧识别可能影响海外平台发布的敏感画面，并自动移除明确高风险区间。</p>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" name="enable_safety_audit" id="safety-audit-toggle" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+              <b id="safety-audit-state">已开启</b>
+            </label>
+          </div>
+          <div class="safety-audit-tags" aria-label="检测范围">
+            <span>色情裸露</span>
+            <span>未成年人风险</span>
+            <span>暴力血腥</span>
+            <span>危险行为</span>
+            <span>毒品武器</span>
+          </div>
+          <p class="hint">疑似风险会保留并标记待复核；关闭后将跳过该项检测。</p>
+        </section>
+
+      </form>
+    </section>
+
+    <aside class="side-stack">
+      <section class="card launch-card" id="launch-card">
+        <div class="launch-head">
+          <div>
+            <span>任务概览</span>
+            <strong id="launch-mode-title">高光剧情混剪</strong>
+          </div>
+          <span class="launch-ready">待提交</span>
+        </div>
+        <div class="launch-preview" data-mode="plot">
+          <div class="preview-clap">🎬</div>
+          <strong>准备生成新成片</strong>
+          <span id="launch-preview-copy">上传素材后即可开始处理</span>
+        </div>
+        <dl class="launch-summary">
+          <div><dt>视频素材</dt><dd id="launch-materials">0 个</dd></div>
+          <div><dt>目标时长</dt><dd id="launch-duration">30 秒</dd></div>
+          <div><dt>成片画幅</dt><dd id="launch-orientation">竖屏 9:16</dd></div>
+          <div><dt>BGM</dt><dd id="launch-bgm">系统曲库</dd></div>
+          <div><dt>增强处理</dt><dd id="launch-enhancements">未开启</dd></div>
+          <div><dt>预计积分</dt><dd id="launch-credits">5 积分</dd></div>
+        </dl>
+        <div class="launch-check" id="launch-check">
+          <div><strong>提交检查</strong><span id="launch-check-count">1 项待完成</span></div>
+          <ul id="launch-check-list"><li>请先上传视频素材</li></ul>
+        </div>
         <div class="billing-preview" id="billing-preview">
           <div>
             <span>本次预计消耗</span>
@@ -372,12 +479,12 @@
           </div>
           <small id="billing-rule">高光剧情混剪：2分钟内5积分，超出部分3积分/分钟</small>
         </div>
+        <div class="launch-actions">
+          <button type="submit" form="job-form" id="submit-btn" disabled>开始生成</button>
+          <p class="launch-note">提交后可在右侧查看实时处理进度。</p>
+        </div>
+      </section>
 
-        <button type="submit" id="submit-btn">开始生成</button>
-      </form>
-    </section>
-
-    <aside class="side-stack">
       <section class="card" id="progress-card" style="display:none">
         <div class="section-title">
           <div>
@@ -390,17 +497,85 @@
         <div id="result-area"></div>
       </section>
 
-      <section class="card">
-        <div class="section-title">
-          <div>
-            <h2>历史任务</h2>
-            <p>点击任务可查看进度和结果。</p>
-          </div>
-        </div>
-        <ul id="job-list"><li class="dim">加载中...</li></ul>
-      </section>
     </aside>
   </main>
+
+  <main class="records-workspace workspace-view" id="records-view" style="display:none">
+    <section class="records-page" id="history-card">
+      <div class="records-page-head">
+        <div>
+          <span class="records-eyebrow">任务中心</span>
+          <h2>任务中心</h2>
+          <p>集中查看进行中的任务、历史成片及处理结果。</p>
+        </div>
+        <button type="button" class="records-refresh" id="records-refresh-btn" title="刷新任务记录">↻ 刷新</button>
+      </div>
+      <div class="records-tabs" role="tablist" aria-label="任务范围">
+        <button type="button" class="active" data-records-scope="active">进行中 <span id="active-tab-count">0</span></button>
+        <button type="button" data-records-scope="all">全部任务 <span id="all-tab-count">0</span></button>
+      </div>
+      <div class="records-toolbar">
+        <label class="records-search">搜索任务
+          <input type="search" id="records-search" placeholder="输入任务 ID">
+        </label>
+        <label>创作模式
+          <select id="records-mode-filter">
+            <option value="all">全部模式</option>
+            <option value="plot">高光剧情混剪</option>
+            <option value="narration">短剧解说</option>
+            <option value="beat">卡点混剪</option>
+          </select>
+        </label>
+        <label>任务状态
+          <select id="records-status-filter">
+            <option value="all">全部状态</option>
+            <option value="active">处理中</option>
+            <option value="done">已完成</option>
+            <option value="failed">失败</option>
+          </select>
+        </label>
+        <span class="records-count" id="records-count">0 条任务</span>
+      </div>
+      <div class="records-table-head" aria-hidden="true">
+        <span>任务</span><span>模式</span><span>创建时间</span><span>消耗/时长</span><span>状态</span><span></span>
+      </div>
+      <ul id="job-list" class="records-list"><li class="records-empty">加载中...</li></ul>
+    </section>
+  </main>
+
+  <main class="credits-workspace workspace-view" id="credits-view" style="display:none">
+    <section class="credits-page">
+      <div class="records-page-head">
+        <div>
+          <span class="records-eyebrow">账户中心</span>
+          <h2>我的积分</h2>
+          <p>查看账户余额、积分套餐与每一笔积分变动。</p>
+        </div>
+        <button type="button" class="records-refresh" id="credits-refresh-btn" title="刷新积分信息">↻ 刷新</button>
+      </div>
+      <div class="credit-summary">
+        <div><span>可用积分</span><strong id="modal-credit-balance">0</strong><small>可用于提交新的剪辑任务</small></div>
+        <div><span>冻结积分</span><strong id="modal-credit-frozen">0</strong><small>任务处理中暂时冻结，失败后自动退回</small></div>
+      </div>
+      <div class="credits-notice">当前为内测阶段，真实支付暂未开放；试用积分可由管理员统一发放。</div>
+      <div class="plans-wrap">
+        <section>
+          <div class="credits-section-head"><h3>积分直充包</h3><span>按需补充</span></div>
+          <div class="plan-grid" id="topup-plans"></div>
+        </section>
+        <section>
+          <div class="credits-section-head"><h3>会员礼包</h3><span>适合持续创作</span></div>
+          <div class="plan-grid" id="membership-plans"></div>
+        </section>
+      </div>
+      <section class="ledger-section">
+        <div class="credits-section-head"><h3>积分明细</h3><span>账户流水</span></div>
+        <ul id="credit-ledger"><li class="dim">暂无积分记录</li></ul>
+      </section>
+    </section>
+  </main>
+    </div>
+  </div>
 
   <div class="auth-modal" id="auth-modal" style="display:none">
     <div class="auth-backdrop" id="auth-backdrop"></div>
@@ -435,37 +610,6 @@
     </section>
   </div>
 
-  <div class="auth-modal" id="credits-modal" style="display:none">
-    <div class="auth-backdrop" id="credits-backdrop"></div>
-    <section class="card credits-card">
-      <button type="button" class="auth-close" id="credits-close-btn" aria-label="关闭">×</button>
-      <div class="section-title">
-        <div>
-          <h2>我的积分</h2>
-          <p>当前为内测框架，真实支付暂未开放，可由管理员手动加积分。</p>
-        </div>
-      </div>
-      <div class="credit-summary">
-        <div><span>可用积分</span><strong id="modal-credit-balance">0</strong></div>
-        <div><span>冻结积分</span><strong id="modal-credit-frozen">0</strong></div>
-      </div>
-      <div class="plans-wrap">
-        <section>
-          <h3>积分直充包</h3>
-          <div class="plan-grid" id="topup-plans"></div>
-        </section>
-        <section>
-          <h3>会员礼包</h3>
-          <div class="plan-grid" id="membership-plans"></div>
-        </section>
-      </div>
-      <section class="ledger-section">
-        <h3>积分明细</h3>
-        <ul id="credit-ledger"><li class="dim">暂无积分记录</li></ul>
-      </section>
-    </section>
-  </div>
-
-  <script src="/static/app.js?v=48"></script>
+  <script src="/static/app.js?v=57"></script>
 </body>
 </html>

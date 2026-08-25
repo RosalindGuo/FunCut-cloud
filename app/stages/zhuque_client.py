@@ -8,6 +8,12 @@ from ..config import settings
 from .llm_json import parse_json_object
 
 
+# The app may be started from a shell that has proxy variables injected by a
+# desktop tool. Company gateway traffic must use the machine's direct network.
+HTTP = requests.Session()
+HTTP.trust_env = False
+
+
 class ZhuqueConfigError(RuntimeError):
     pass
 
@@ -52,7 +58,12 @@ def _check_base_config() -> None:
         raise ZhuqueConfigError("朱雀配置缺少: " + ", ".join(missing))
 
 
-def call_text_task(task_code: str, variables: dict, prompt: str = "") -> dict:
+def call_text_task(
+    task_code: str,
+    variables: dict,
+    prompt: str = "",
+    images: list[str] | None = None,
+) -> dict:
     _check_config(task_code)
     zq = settings.zhuque
     client_request_id = f"funcut-{uuid.uuid4().hex}"
@@ -65,8 +76,10 @@ def call_text_task(task_code: str, variables: dict, prompt: str = "") -> dict:
     }
     if prompt:
         payload["prompt"] = prompt
+    if images:
+        payload["images"] = images
 
-    submit_resp = requests.post(
+    submit_resp = HTTP.post(
         f"{zq.base_url}/ai/v1/toText",
         headers=_headers(),
         json=payload,
@@ -103,7 +116,7 @@ def call_raw_task(task_code: str, variables: dict, prompt: str = "") -> dict:
     if prompt:
         payload["prompt"] = prompt
 
-    submit_resp = requests.post(
+    submit_resp = HTTP.post(
         f"{zq.base_url}/ai/v1/toText",
         headers=_headers(),
         json=payload,
@@ -165,7 +178,7 @@ def call_audio_task(
     if gender in {"男", "女"}:
         payload["gender"] = gender
 
-    submit_resp = requests.post(
+    submit_resp = HTTP.post(
         f"{zq.base_url}/ai/v1/toAudio",
         headers=_headers(),
         json=payload,
@@ -196,7 +209,7 @@ def _poll_task(task_no: str) -> dict:
     deadline = time.time() + zq.timeout
     last_payload = {}
     while time.time() < deadline:
-        resp = requests.post(
+        resp = HTTP.post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},
@@ -225,7 +238,7 @@ def _poll_raw_task(task_no: str) -> dict:
     deadline = time.time() + zq.timeout
     last_payload = {}
     while time.time() < deadline:
-        resp = requests.post(
+        resp = HTTP.post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},
@@ -257,7 +270,7 @@ def process_audio(url: str, client_request_id: str, audio_type: int = 1, contain
         "client_request_id": client_request_id,
         "region": 1,
     }
-    resp = requests.post(
+    resp = HTTP.post(
         f"{zq.base_url}/api/v1/processAudio",
         headers=_headers(),
         json=payload,
@@ -286,7 +299,7 @@ def _poll_audio_task(task_no: str) -> list[str]:
     deadline = time.time() + zq.timeout
     last_payload = {}
     while time.time() < deadline:
-        resp = requests.post(
+        resp = HTTP.post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},
