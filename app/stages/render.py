@@ -309,7 +309,9 @@ def _postprocess_timeline(job: dict, jdir: Path, timeline: Path, script: dict) -
         return timeline
     opts = job["options"]
     target = script["target"]
-    out = jdir / "work" / "timeline_dedupe.mp4"
+    # Keep lossless ALAC audio in a QuickTime container. Some FFmpeg builds
+    # reject ALAC in the stricter MP4 container even though MOV supports it.
+    out = jdir / "work" / "timeline_dedupe.mov"
     args = ["-i", str(timeline)]
     overlay_rel = job["inputs"].get("dedupe_overlay")
     use_overlay = bool(opts.get("overlay_enabled") and overlay_rel)
@@ -384,7 +386,7 @@ def run(job: dict, jdir: Path) -> None:
     seg_files = []
     total = len(script["segments"])
     for i, seg in enumerate(script["segments"]):
-        out = work / f"seg_{i:03d}.mp4"
+        out = work / f"seg_{i:03d}.mov"
         is_outro = bool(seg.get("outro"))
         ss, dur = str(seg["start"]), str(seg["duration"])
         args = ["-ss", ss, "-t", dur, "-i", str(jdir / seg["src"])]
@@ -430,7 +432,7 @@ def run(job: dict, jdir: Path) -> None:
     concat_list.write_text(
         "\n".join(f"file '{f.name}'" for f in seg_files), encoding="utf-8"
     )
-    timeline = work / "timeline.mp4"
+    timeline = work / "timeline.mov"
     ffmpeg_util.run(["-f", "concat", "-safe", "0", "-i", str(concat_list),
                      "-c", "copy", str(timeline)], desc="拼接片段")
     timeline = _postprocess_timeline(job, jdir, timeline, script)
