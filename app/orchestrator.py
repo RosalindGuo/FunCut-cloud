@@ -139,6 +139,10 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if stage_name == "separate" and (
+        "system/operator/operator_id" in text or "朱雀音频调用身份缺少" in message
+    ):
+        return "人声分离服务配置异常，请联系管理员处理，或关闭“保留人声对话”后继续生成。"
     if "不支持的任务类型: 15" in message:
         return "人声分离服务暂不可用，请关闭“保留人声对话”后继续生成，或联系管理员处理。"
     if "安全限制" in message or "data_inspection_failed" in text or "inappropriate content" in text:

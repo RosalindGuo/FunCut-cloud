@@ -262,7 +262,13 @@ def _poll_raw_task(task_no: str) -> dict:
 def process_audio(url: str, client_request_id: str, audio_type: int = 1, container: str = "wav") -> list[str]:
     _check_base_config()
     zq = settings.zhuque
+    if not zq.system.strip() or not zq.auth_id.strip():
+        raise ZhuqueConfigError("朱雀音频调用身份缺少: ZHUQUE_SYSTEM / ZHUQUE_AUTH_ID")
     payload = {
+        # processAudio requires identity in the body as well as gateway headers.
+        "system": zq.system,
+        "operator": "FunCut",
+        "operator_id": zq.auth_id,
         "service": "audio_process",
         "type": audio_type,
         "container": container,
