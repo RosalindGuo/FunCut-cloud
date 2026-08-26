@@ -446,6 +446,12 @@ def run(job: dict, jdir: Path) -> None:
     voice_vol = float(opts.get("voice_volume", 1.0))
     fade_start = max(0.0, duration - 2.0)
 
+    def export(args: list[str], desc: str) -> None:
+        # Individual clips round up to full frames; cap only beat-mode exports.
+        if script.get("mode") == "beat":
+            args[-1:-1] = ["-t", f"{duration:.3f}"]
+        ffmpeg_util.run(args, desc=desc)
+
     narration_audio = script.get("narration_audio")
     if narration_audio and script.get("bgm"):
         # Normalize before applying user controls so the selected volume
@@ -455,7 +461,7 @@ def run(job: dict, jdir: Path) -> None:
             f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
             "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
         )
-        ffmpeg_util.run(
+        export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
@@ -463,7 +469,7 @@ def run(job: dict, jdir: Path) -> None:
             desc="解说优先混音导出",
         )
     elif narration_audio:
-        ffmpeg_util.run(
+        export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.891",
@@ -479,7 +485,7 @@ def run(job: dict, jdir: Path) -> None:
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
             "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
         )
-        ffmpeg_util.run(
+        export(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
              "-c:v", "copy", *AAC, "-shortest", str(final)],
@@ -492,14 +498,14 @@ def run(job: dict, jdir: Path) -> None:
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
             "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
         )
-        ffmpeg_util.run(
+        export(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
              "-c:v", "copy", *AAC, "-shortest", str(final)],
             desc="原声/人声+BGM 混音导出",
         )
     elif script.get("bgm"):
-        ffmpeg_util.run(
+        export(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},"
@@ -509,12 +515,12 @@ def run(job: dict, jdir: Path) -> None:
         )
     else:
         if with_audio:
-            ffmpeg_util.run(
+            export(
                 ["-i", str(timeline), "-map", "0:v", "-map", "0:a", "-c:v", "copy", *AAC, str(final)],
                 desc="导出成品",
             )
         else:
-            ffmpeg_util.run(["-i", str(timeline), "-c", "copy", str(final)], desc="导出成品")
+            export(["-i", str(timeline), "-c", "copy", str(final)], desc="导出成品")
 
     info = ffmpeg_util.probe(final)
     if info["duration"] <= 0:

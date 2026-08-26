@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from . import safety_audit
+from . import beat_selection, safety_audit
 
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
@@ -54,7 +54,7 @@ def _append_outro(job: dict, segments: list[dict]) -> None:
 
 
 def _beat_windows(beats: list[float], target_duration: float) -> list[float]:
-    """返回窗口时长列表,窗口边界都落在节拍点上。"""
+    """Use beat boundaries internally; the final boundary respects the target."""
     windows = []
     total = 0.0
     i = 0
@@ -67,8 +67,15 @@ def _beat_windows(beats: list[float], target_duration: float) -> list[float]:
             dur = MAX_CLIP
         if dur < 0.4:  # 节拍数据异常兜底
             break
-        windows.append(round(dur, 3))
-        total += dur
+        remaining = round(target_duration - total, 3)
+        dur = round(min(dur, remaining), 3)
+        if dur <= 0:
+            break
+        if dur < 0.4 and windows:
+            windows[-1] = round(windows[-1] + dur, 3)
+        else:
+            windows.append(dur)
+        total = round(total + dur, 3)
         i = j
     return windows
 
@@ -293,59 +300,62 @@ def run(job: dict, jdir: Path) -> None:
     windows = _beat_windows(beats, target)
     if not windows:
         raise RuntimeError("无法从节拍数据生成剪辑窗口")
+    if sum(windows) < target - 0.05:
+        raise RuntimeError("可用节拍长度不足以达到目标时长，请更换 BGM 或缩短目标时长")
 
-    # 每个视频一个候选队列(带游标,支持从长片段里多次取材)
-    pools = []
-    for entry in highlights:
-        segs = [dict(s, cursor=s["start"]) for s in entry["segments"]]
-        pools.append(segs)
+    # Reserve the entire candidate shot once selected, not just its used prefix.
+    pools = [list(entry["segments"]) for entry in highlights]
     if not any(pools):
         raise RuntimeError("没有可用的高光片段")
 
     segments = []
+    used_shots: dict[str, list[tuple[float, float]]] = {}
+    guard = beat_selection.VisualGuard(len(windows))
+    report = {"selected": [], "rejected": [], "requested_duration": target}
     vi = 0
     n_videos = len(pools)
     for dur in windows:
         placed = False
         for _ in range(n_videos):
-            pool = pools[vi % n_videos]
+            pool_index = vi % n_videos
+            pool = pools[pool_index]
             vi += 1
-            for seg in pool:
-                if seg["end"] - seg["cursor"] >= dur:
+            for seg in list(pool):
+                src = job["media"][highlights[pool_index]["video_index"]]["path"]
+                start, end = float(seg["start"]), float(seg["end"])
+                if end - start + 0.001 < dur:
+                    continue
+                if any(start < old_end and end > old_start for old_start, old_end in used_shots.get(src, [])):
+                    pool.remove(seg)
+                    continue
+                reason, frames = guard.check(jdir / src, start, dur)
+                pool.remove(seg)
+                if reason == "accepted":
                     segments.append({
-                        "src": job["media"][highlights[(vi - 1) % n_videos]["video_index"]]["path"],
-                        "start": round(seg["cursor"], 3),
+                        "src": src,
+                        "start": round(start, 3),
                         "duration": dur,
                         "ost": 0,               # v1.1: 0=丢原声配解说 1=保留原声
                         "narration_text": None,  # v1.1: 解说稿文本
                     })
-                    seg["cursor"] += dur
+                    used_shots.setdefault(src, []).append((start, end))
+                    guard.accepted.append(frames)
+                    report["selected"].append({"src": src, "shot_start": start, "shot_end": end, "duration": dur})
                     placed = True
                     break
+                report["rejected"].append({"src": src, "start": start, "end": end, "reason": reason})
             if placed:
                 break
         if not placed:
-            # 所有片段都不够长:重置游标循环取材
-            for pool in pools:
-                for seg in pool:
-                    seg["cursor"] = seg["start"]
-            pool = pools[vi % n_videos]
-            if pool and pool[0]["end"] - pool[0]["start"] >= dur:
-                seg = pool[0]
-                segments.append({
-                    "src": job["media"][highlights[vi % n_videos]["video_index"]]["path"],
-                    "start": seg["start"], "duration": dur,
-                    "ost": 0, "narration_text": None,
-                })
-                seg["cursor"] = seg["start"] + dur
-                vi += 1
-            else:
-                break  # 实在无材可用,提前结束
+            raise RuntimeError("可用的不重复镜头不足以达到目标时长，请缩短时长或增加不同画面的素材")
 
     if not segments:
         raise RuntimeError("未能编排出任何片段,请检查素材时长")
     segments, safety_note = _apply_safety_filter(job, jdir, segments)
-    _add_script_notes(job, [safety_note, _extend_last_segment_tail(job, segments)])
+    report["checked"] = guard.checked
+    (jdir / "work" / "beat_selection.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    job["artifacts"]["beat_selection"] = "work/beat_selection.json"
+    _add_script_notes(job, [safety_note])
     _append_outro(job, segments)
     _finalize(job, jdir, segments, mode="beat")
 
