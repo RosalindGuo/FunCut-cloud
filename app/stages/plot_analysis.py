@@ -97,19 +97,34 @@ def _call_llm(prompt: str) -> dict:
     return parse_json_object(resp.json()["choices"][0]["message"]["content"])
 
 
-def _call_zhuque(target: float, subtitle_timeline: str) -> dict:
+def _call_zhuque(
+    target: float,
+    subtitle_timeline: str,
+    revision_issues: list[str] | None = None,
+    previous_plot: dict | None = None,
+) -> dict:
     runtime_prompt = f"""Runtime editing requirements:
 - Build one clear causal storyline that an audience can follow without narration.
 - Use source videos in upload order unless a later clip is explicitly needed as the closing hook.
 - Do not repeat the same story event from different videos.
+- Treat opening recap/preview subtitles as a separate summary layer. A recap may supply the opening hook, but do not mix recap exposition with later full scenes that repeat the same events.
+- Prefer a small number of coherent scene blocks over many isolated exciting lines. Every transition must preserve the active character, conflict, or direct cause-and-effect.
 - Select complete dialogue exchanges, not isolated one-line fragments. Prefer 3-10 second scenes.
 - Every start and end must match the supplied subtitle sentence boundaries.
-- The final segment must be a strong unresolved conflict, revelation, threat, or question. Prefix its reason with ENDING_HOOK:.
+- The final segment must come from the latest narrative point and be a strong unresolved conflict, revelation, threat, or question. Never move an earlier recap or duplicated event to the end. Prefix its reason with ENDING_HOOK:.
 - Avoid ending on routine action, logistics, greetings, or ordinary dialogue.
 - Keep the total selected story duration close to {int(target)} seconds.
 
 Subtitle timeline:
 {subtitle_timeline}"""
+    if revision_issues:
+        runtime_prompt += "\n\nThe previous draft failed quality review:\n- " + "\n- ".join(revision_issues)
+        if previous_plot:
+            runtime_prompt += (
+                "\n\nPrevious draft JSON:\n"
+                + json.dumps(previous_plot, ensure_ascii=False)
+                + "\nReturn a fully revised JSON result, not commentary."
+            )
     return zhuque_client.call_text_task(
         settings.zhuque.highlight_task_code,
         {
@@ -262,19 +277,28 @@ _ENDING_HOOK_WEIGHTS = {
 }
 
 
+def _ending_hook_score(seg: dict) -> int:
+    reason = str(seg.get("reason") or "").lower()
+    return sum(weight for keyword, weight in _ENDING_HOOK_WEIGHTS.items() if keyword in reason)
+
+
 def _promote_ending_hook(plot: dict) -> tuple[dict, str]:
-    """End on the strongest selected unresolved beat instead of a routine line."""
+    """Promote a closing hook without jumping back to an earlier episode."""
     segments = plot.get("segments")
     if not isinstance(segments, list) or len(segments) < 2:
         return plot, ""
 
-    def score(seg: dict) -> int:
-        reason = str(seg.get("reason") or "").lower()
-        return sum(weight for keyword, weight in _ENDING_HOOK_WEIGHTS.items() if keyword in reason)
-
-    scores = [score(seg) if isinstance(seg, dict) else 0 for seg in segments]
-    best_index = max(range(len(scores)), key=scores.__getitem__)
-    if scores[best_index] < 5 or best_index == len(segments) - 1:
+    valid_segments = [(index, seg) for index, seg in enumerate(segments) if isinstance(seg, dict)]
+    if not valid_segments:
+        return plot, ""
+    latest_video = max(int(seg.get("video", 0)) for _index, seg in valid_segments)
+    eligible = [
+        (index, _ending_hook_score(seg))
+        for index, seg in valid_segments
+        if int(seg.get("video", 0)) == latest_video
+    ]
+    best_index, best_score = max(eligible, key=lambda item: item[1])
+    if best_score < 5 or best_index == len(segments) - 1:
         return plot, ""
     fixed = dict(plot)
     reordered = list(segments)
@@ -282,6 +306,20 @@ def _promote_ending_hook(plot: dict) -> tuple[dict, str]:
     reordered.append(ending)
     fixed["segments"] = reordered
     return fixed, "已将强冲突/悬念片段调整为结尾钩子"
+
+
+def _narrative_quality_problems(plot: dict) -> list[str]:
+    segments = [seg for seg in (plot.get("segments") or []) if isinstance(seg, dict)]
+    if not segments:
+        return ["No usable story segments were selected."]
+    final = segments[-1]
+    latest_video = max(int(seg.get("video", 0)) for seg in segments)
+    problems = []
+    if int(final.get("video", 0)) != latest_video:
+        problems.append("The ending jumps backward to an earlier source video instead of the latest narrative point.")
+    if _ending_hook_score(final) < 5:
+        problems.append("The final segment is routine dialogue rather than an unresolved conflict, revelation, threat, or cliffhanger.")
+    return problems
 
 
 def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, str]:
@@ -429,15 +467,24 @@ def _deterministic_candidate_merge(candidates: list[dict], media: list[dict], ta
 
 def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
     subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
-    job["stages"]["plot_analysis"]["message"] = "剧情筛选：单次分析中"
-    jobstore.save(job)
-    jobstore.add_usage(job, "zhuque_llm_requests", 1)
-    jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(subtitle_timeline))
-    plot = _call_zhuque(target, subtitle_timeline)
-    plot, note, problems = _prepare_plot(plot, job["media"], target)
-    if problems:
-        raise RuntimeError("; ".join(problems[:5]))
-    return plot, "单次剧情分析完成" + (f"；{note}" if note else "")
+    previous_plot = None
+    revision_issues = None
+    for attempt in range(2):
+        job["stages"]["plot_analysis"]["message"] = (
+            "剧情筛选：单次分析中" if attempt == 0 else "剧情筛选：质量复核修订中"
+        )
+        jobstore.save(job)
+        jobstore.add_usage(job, "zhuque_llm_requests", 1)
+        jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(subtitle_timeline))
+        plot = _call_zhuque(target, subtitle_timeline, revision_issues, previous_plot)
+        plot, note, problems = _prepare_plot(plot, job["media"], target)
+        quality_problems = _narrative_quality_problems(plot)
+        if not problems and not quality_problems:
+            status = "单次剧情分析完成" if attempt == 0 else "剧情分析经质量复核后完成"
+            return plot, status + (f"；{note}" if note else "")
+        previous_plot = plot
+        revision_issues = problems[:5] + quality_problems[:3]
+    raise RuntimeError("剧情质量校验未通过: " + "; ".join((revision_issues or [])[:5]))
 
 
 def _select_fallback_parts(parts_by_video: list[tuple[int, str]], limit: int = MAX_FALLBACK_VIDEOS) -> list[tuple[int, str]]:
@@ -503,6 +550,8 @@ def _zhuque_hybrid_analysis(parts_by_video: list[tuple[int, str]], job: dict, ta
     try:
         return _zhuque_single_pass(parts_by_video, job, target)
     except Exception as exc:
+        if "剧情质量校验未通过" in str(exc):
+            raise
         job["stages"]["plot_analysis"]["message"] = "单次分析未通过，切换分段兜底"
         jobstore.save(job)
         plot, note = _zhuque_two_pass(parts_by_video, job, target)
