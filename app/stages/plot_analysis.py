@@ -1,5 +1,6 @@
 """Plot-mode story analysis."""
 import json
+import math
 import re
 from pathlib import Path
 
@@ -19,6 +20,14 @@ HOOK_MAX = 3.0
 MIN_SEG = 1.5
 MAX_CANDIDATES_PER_VIDEO = 6
 MAX_FALLBACK_VIDEOS = 3
+MAX_SINGLE_PASS_CHARACTERS = 6500
+MAX_SINGLE_PASS_VIDEOS = 4
+MAX_GROUP_CHARACTERS = 3800
+MAX_STORY_GROUPS = 3
+
+_PROMPT_LINE = re.compile(
+    r"^\[video\s+(\d+)\s+([0-9.]+)-([0-9.]+)\]\s*(.*)$"
+)
 
 PROMPT_TEMPLATE = """You are an expert short-drama highlight editor.
 
@@ -102,8 +111,18 @@ def _call_zhuque(
     subtitle_timeline: str,
     revision_issues: list[str] | None = None,
     previous_plot: dict | None = None,
+    candidate_mode: bool = False,
 ) -> dict:
-    runtime_prompt = f"""Runtime editing requirements:
+    if candidate_mode:
+        runtime_prompt = f"""Analyze this chronological subset only.
+Select a small number of coherent candidate scenes with original video indexes and timestamps.
+Keep complete dialogue exchanges and include a strong unresolved ending candidate from the latest available video.
+Return the JSON structure required by the system template. Candidate duration target: {int(target)} seconds.
+
+Subtitle timeline:
+{subtitle_timeline}"""
+    else:
+        runtime_prompt = f"""Runtime editing requirements:
 - Build one clear causal storyline that an audience can follow without narration.
 - Use source videos in upload order unless a later clip is explicitly needed as the closing hook.
 - Do not repeat the same story event from different videos.
@@ -132,6 +151,9 @@ Subtitle timeline:
             "subtitle_timeline": "Use the subtitle timeline provided in the user prompt.",
         },
         prompt=runtime_prompt,
+        thinking="disabled",
+        temperature=0.3,
+        max_tokens=2500,
     )
 
 
@@ -445,6 +467,128 @@ def _candidate_lines(video_index: int, candidate: dict) -> list[str]:
     return lines
 
 
+def _needs_grouped_analysis(parts_by_video: list[tuple[int, str]]) -> bool:
+    total_characters = sum(len(timeline) for _video_index, timeline in parts_by_video)
+    return (
+        len(parts_by_video) > MAX_SINGLE_PASS_VIDEOS
+        or total_characters > MAX_SINGLE_PASS_CHARACTERS
+    )
+
+
+def _partition_story_groups(parts_by_video: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """Split large inputs into a small number of contiguous story groups."""
+    if not parts_by_video:
+        return []
+    total_characters = sum(len(timeline) for _video_index, timeline in parts_by_video)
+    group_count = min(
+        len(parts_by_video),
+        MAX_STORY_GROUPS,
+        max(2, math.ceil(total_characters / MAX_GROUP_CHARACTERS)),
+    )
+    if group_count <= 1:
+        return [parts_by_video]
+
+    groups = []
+    current = []
+    current_characters = 0
+    remaining_characters = total_characters
+    remaining_groups = group_count
+    for item in parts_by_video:
+        item_characters = len(item[1])
+        ideal_group_size = remaining_characters / max(remaining_groups, 1)
+        should_close = (
+            current
+            and len(groups) < group_count - 1
+            and current_characters + item_characters > ideal_group_size * 1.15
+        )
+        if should_close:
+            groups.append(current)
+            remaining_characters -= current_characters
+            remaining_groups -= 1
+            current = []
+            current_characters = 0
+        current.append(item)
+        current_characters += item_characters
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _compact_candidate_timeline(
+    parts_by_video: list[tuple[int, str]],
+    candidates: list[dict],
+) -> str:
+    """Keep original subtitle cues that overlap model-selected candidate scenes."""
+    selected_ranges: dict[int, list[tuple[float, float]]] = {}
+    for candidate in candidates:
+        clips = [candidate.get("hook"), *(candidate.get("segments") or [])]
+        for clip in clips:
+            if not isinstance(clip, dict):
+                continue
+            try:
+                video_index = int(clip["video"])
+                start = float(clip["start"])
+                end = float(clip["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            selected_ranges.setdefault(video_index, []).append((start, end))
+
+    compact_lines = []
+    seen = set()
+    for _video_index, timeline in parts_by_video:
+        for line in timeline.splitlines():
+            match = _PROMPT_LINE.match(line.strip())
+            if not match:
+                continue
+            video_index = int(match.group(1))
+            cue_start = float(match.group(2))
+            cue_end = float(match.group(3))
+            overlaps = any(
+                cue_end > selected_start and cue_start < selected_end
+                for selected_start, selected_end in selected_ranges.get(video_index, [])
+            )
+            if overlaps and line not in seen:
+                compact_lines.append(line)
+                seen.add(line)
+    return "\n".join(compact_lines)
+
+
+def _compress_timeline(timeline: str, max_block_seconds: float = 12.0) -> str:
+    """Merge adjacent subtitle cues into scene-sized lines without dropping dialogue."""
+    blocks = []
+    current = None
+    for raw_line in timeline.splitlines():
+        match = _PROMPT_LINE.match(raw_line.strip())
+        if not match:
+            continue
+        cue = {
+            "video": int(match.group(1)),
+            "start": float(match.group(2)),
+            "end": float(match.group(3)),
+            "text": match.group(4).strip(),
+        }
+        can_merge = (
+            current
+            and cue["video"] == current["video"]
+            and cue["start"] - current["end"] <= 1.2
+            and cue["end"] - current["start"] <= max_block_seconds
+            and len(current["text"]) + len(cue["text"]) <= 260
+        )
+        if can_merge:
+            current["end"] = cue["end"]
+            current["text"] = f"{current['text']} {cue['text']}".strip()
+        else:
+            if current:
+                blocks.append(current)
+            current = cue
+    if current:
+        blocks.append(current)
+    return "\n".join(
+        f"[video {block['video']} {block['start']:.1f}-{block['end']:.1f}] {block['text']}"
+        for block in blocks
+    )
+
+
 def _deterministic_candidate_merge(candidates: list[dict], media: list[dict], target: float) -> dict:
     all_segments = []
     hook = None
@@ -495,32 +639,67 @@ def _select_fallback_parts(parts_by_video: list[tuple[int, str]], limit: int = M
 
 
 def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
-    selected_parts = _select_fallback_parts(parts_by_video)
+    story_groups = _partition_story_groups(parts_by_video)
     candidates = []
-    for position, (video_index, timeline) in enumerate(selected_parts, start=1):
-        job["stages"]["plot_analysis"]["message"] = f"剧情筛选：分段兜底 {position}/{len(selected_parts)}"
+    total_characters = sum(len(timeline) for _video_index, timeline in parts_by_video)
+    group_errors = []
+    for position, group in enumerate(story_groups, start=1):
+        timeline = _compress_timeline(
+            "\n".join(part_timeline for _video_index, part_timeline in group)
+        )
+        job["stages"]["plot_analysis"]["message"] = (
+            f"剧情筛选：分组分析 {position}/{len(story_groups)}"
+        )
         jobstore.save(job)
-        per_video_target = max(18, min(45, target / max(len(selected_parts), 1) * 1.6))
+        group_share = len(timeline) / max(total_characters, 1)
+        group_target = max(15, min(24, target * group_share * 1.1))
         jobstore.add_usage(job, "zhuque_llm_requests", 1)
         jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(timeline))
-        candidate = _call_zhuque(per_video_target, timeline)
-        candidate, _note, problems = _prepare_plot(candidate, job["media"], per_video_target)
-        if problems:
+        try:
+            candidate = _call_zhuque(group_target, timeline, candidate_mode=True)
+            candidate, _note, problems = _prepare_plot(candidate, job["media"], group_target)
+        except Exception as exc:
+            group_errors.append(f"第 {position} 组: {exc}")
             continue
-        candidate = _force_candidate_video(candidate, video_index)
+        structural_problems = [
+            problem for problem in problems
+            if not problem.startswith("story segments are too ")
+        ]
+        if structural_problems:
+            group_errors.append(f"第 {position} 组: {'; '.join(structural_problems[:2])}")
+            continue
         candidate = _trim_candidate_plot(candidate)
         candidates.append(candidate)
 
-    candidate_text = "\n".join(
-        line
-        for video_index, candidate in zip([v for v, _ in selected_parts], candidates)
-        for line in _candidate_lines(video_index, candidate)
-    )
-    if not candidate_text.strip():
-        raise RuntimeError("朱雀分段兜底未返回可用候选片段")
+    compact_timeline = _compact_candidate_timeline(parts_by_video, candidates)
+    if not compact_timeline.strip():
+        details = "；".join(group_errors[:3])
+        raise RuntimeError("朱雀分组分析未返回可用候选片段" + (f"：{details}" if details else ""))
 
-    plot = _deterministic_candidate_merge(candidates, job["media"], target)
-    return plot, f"分段兜底分析完成：从 {len(parts_by_video)} 条素材中选取 {len(selected_parts)} 条候选并自动合成"
+    previous_plot = None
+    revision_issues = None
+    for attempt in range(2):
+        job["stages"]["plot_analysis"]["message"] = (
+            "剧情筛选：全局剧情整合"
+            if attempt == 0 else "剧情筛选：全局质量复核"
+        )
+        jobstore.save(job)
+        jobstore.add_usage(job, "zhuque_llm_requests", 1)
+        jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(compact_timeline))
+        plot = _call_zhuque(target, compact_timeline, revision_issues, previous_plot)
+        plot, note, problems = _prepare_plot(plot, job["media"], target)
+        quality_problems = _narrative_quality_problems(plot)
+        if not problems and not quality_problems:
+            status = (
+                f"分组剧情分析完成：{len(story_groups)} 组候选经全局整合"
+                + (f"；{note}" if note else "")
+            )
+            if group_errors:
+                status += f"；{len(group_errors)} 组候选已跳过"
+            return plot, status
+        previous_plot = plot
+        revision_issues = problems[:5] + quality_problems[:3]
+    raise RuntimeError("全局剧情质量校验未通过: " + "; ".join((revision_issues or [])[:5]))
 
 
 def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
@@ -547,6 +726,10 @@ def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: f
 
 
 def _zhuque_hybrid_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+    if _needs_grouped_analysis(parts_by_video):
+        job["stages"]["plot_analysis"]["message"] = "素材较长，启用分组剧情分析"
+        jobstore.save(job)
+        return _zhuque_two_pass(parts_by_video, job, target)
     try:
         return _zhuque_single_pass(parts_by_video, job, target)
     except Exception as exc:
