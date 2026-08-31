@@ -33,6 +33,8 @@ Rules:
 5. Cut points must stay on subtitle sentence boundaries.
 6. Total story-segment duration should be close to {target} seconds, preferably 80%-110%.
 7. Do not jump backward inside the same video unless the segment is clearly a flashback.
+8. Build one causal story, not a list of exciting but disconnected events. Avoid selecting two clips that repeat the same meeting, proposal, or reveal.
+9. The final item in segments must be an unresolved conflict, revelation, threat, or question that works as a closing cliffhanger. Prefix its reason with "ENDING_HOOK:".
 
 JSON format:
 {{
@@ -96,13 +98,25 @@ def _call_llm(prompt: str) -> dict:
 
 
 def _call_zhuque(target: float, subtitle_timeline: str) -> dict:
+    runtime_prompt = f"""Runtime editing requirements:
+- Build one clear causal storyline that an audience can follow without narration.
+- Use source videos in upload order unless a later clip is explicitly needed as the closing hook.
+- Do not repeat the same story event from different videos.
+- Select complete dialogue exchanges, not isolated one-line fragments. Prefer 3-10 second scenes.
+- Every start and end must match the supplied subtitle sentence boundaries.
+- The final segment must be a strong unresolved conflict, revelation, threat, or question. Prefix its reason with ENDING_HOOK:.
+- Avoid ending on routine action, logistics, greetings, or ordinary dialogue.
+- Keep the total selected story duration close to {int(target)} seconds.
+
+Subtitle timeline:
+{subtitle_timeline}"""
     return zhuque_client.call_text_task(
         settings.zhuque.highlight_task_code,
         {
             "target_duration_seconds": int(target),
             "subtitle_timeline": "Use the subtitle timeline provided in the user prompt.",
         },
-        prompt=subtitle_timeline,
+        prompt=runtime_prompt,
     )
 
 
@@ -225,6 +239,51 @@ def _sort_segments_for_continuity(plot: dict) -> tuple[dict, str]:
     return fixed, "已按素材顺序校正剧情片段，避免同一素材内时间线回跳"
 
 
+_ENDING_HOOK_WEIGHTS = {
+    "ending_hook": 12,
+    "cliffhanger": 8,
+    "climax": 6,
+    "conflict": 5,
+    "reversal": 5,
+    "twist": 5,
+    "reveal": 4,
+    "shock": 4,
+    "confrontation": 4,
+    "threat": 4,
+    "悬念": 8,
+    "高潮": 6,
+    "冲突": 5,
+    "反转": 5,
+    "揭露": 4,
+    "震惊": 4,
+    "对峙": 4,
+    "威胁": 4,
+    "结尾钩子": 12,
+}
+
+
+def _promote_ending_hook(plot: dict) -> tuple[dict, str]:
+    """End on the strongest selected unresolved beat instead of a routine line."""
+    segments = plot.get("segments")
+    if not isinstance(segments, list) or len(segments) < 2:
+        return plot, ""
+
+    def score(seg: dict) -> int:
+        reason = str(seg.get("reason") or "").lower()
+        return sum(weight for keyword, weight in _ENDING_HOOK_WEIGHTS.items() if keyword in reason)
+
+    scores = [score(seg) if isinstance(seg, dict) else 0 for seg in segments]
+    best_index = max(range(len(scores)), key=scores.__getitem__)
+    if scores[best_index] < 5 or best_index == len(segments) - 1:
+        return plot, ""
+    fixed = dict(plot)
+    reordered = list(segments)
+    ending = reordered.pop(best_index)
+    reordered.append(ending)
+    fixed["segments"] = reordered
+    return fixed, "已将强冲突/悬念片段调整为结尾钩子"
+
+
 def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, str]:
     segments = plot.get("segments")
     if not isinstance(segments, list):
@@ -292,6 +351,8 @@ def _prepare_plot(plot: dict, media: list[dict], target: float) -> tuple[dict, s
     plot, note = _sort_segments_for_continuity(plot)
     notes.append(note)
     plot, note = _fit_duration(plot, media, target)
+    notes.append(note)
+    plot, note = _promote_ending_hook(plot)
     notes.append(note)
     problems = _validate(plot, media, target)
     return plot, "；".join(note for note in notes if note), problems

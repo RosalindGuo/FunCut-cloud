@@ -9,6 +9,7 @@
 """
 import json
 import os
+import re
 from pathlib import Path
 
 from . import beat_selection, safety_audit
@@ -16,8 +17,10 @@ from . import beat_selection, safety_audit
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
 DEFAULT_TARGET = 30.0
-PLOT_MIN_DIALOGUE_CLIP = 2.0
 ENDING_TAIL_PAD = 1.2
+PLOT_MERGE_GAP = 2.5
+PLOT_CONTEXT_TARGET = 2.4
+PLOT_CONTEXT_MAX = 6.0
 
 ORIENTATIONS = {
     "landscape": (1920, 1080),
@@ -146,7 +149,201 @@ def _media_for_src(job: dict, src: str) -> dict | None:
     return next((m for m in job["media"] if m.get("path") == src), None)
 
 
-def _extend_last_segment_tail(job: dict, segments: list[dict], pad: float = ENDING_TAIL_PAD) -> str:
+_SRT_RANGE = re.compile(
+    r"(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*"
+    r"(\d{2}):(\d{2}):(\d{2})[,.](\d{3})"
+)
+
+
+def _srt_seconds(parts: tuple[str, str, str, str]) -> float:
+    return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2]) + int(parts[3]) / 1000
+
+
+def _subtitle_cues_by_src(job: dict, jdir: Path) -> dict[str, list[tuple[float, float]]]:
+    cues_by_src: dict[str, list[tuple[float, float]]] = {}
+    subtitle_map = job.get("artifacts", {}).get("subtitles") or {}
+    media = job.get("media") or []
+    for key, relative_path in subtitle_map.items():
+        try:
+            video_index = int(key)
+            src = str(media[video_index]["path"])
+            text = (jdir / str(relative_path)).read_text(encoding="utf-8")
+        except (IndexError, KeyError, OSError, TypeError, ValueError):
+            continue
+        cues = []
+        for match in _SRT_RANGE.finditer(text):
+            start = _srt_seconds(match.groups()[:4])
+            end = _srt_seconds(match.groups()[4:])
+            if end > start:
+                cues.append((start, end))
+        if cues:
+            cues_by_src[src] = cues
+    return cues_by_src
+
+
+def _align_to_subtitle_cues(
+    start: float,
+    end: float,
+    cues: list[tuple[float, float]],
+) -> tuple[float, float]:
+    aligned_start = start
+    aligned_end = end
+    for cue_start, cue_end in cues:
+        if cue_start - 0.12 <= start <= cue_end:
+            aligned_start = cue_start
+            break
+    for cue_start, cue_end in cues:
+        if cue_start < end <= cue_end + 0.12:
+            aligned_end = cue_end
+            break
+        if 0 <= end - cue_end <= 0.20:
+            aligned_end = cue_end
+    return aligned_start, max(aligned_start + 0.2, aligned_end)
+
+
+def _expand_short_dialogue(
+    start: float,
+    end: float,
+    cues: list[tuple[float, float]],
+) -> tuple[float, float]:
+    if end - start >= PLOT_CONTEXT_TARGET:
+        return start, end
+    indexes = [i for i, (cue_start, cue_end) in enumerate(cues) if cue_end > start and cue_start < end]
+    if not indexes:
+        return start, end
+    first, last = indexes[0], indexes[-1]
+    candidates = []
+    if first > 0:
+        previous_start, previous_end = cues[first - 1]
+        if start - previous_end <= PLOT_MERGE_GAP and end - previous_start <= PLOT_CONTEXT_MAX:
+            candidates.append((previous_start, end))
+    if last + 1 < len(cues):
+        next_start, next_end = cues[last + 1]
+        if next_start - end <= PLOT_MERGE_GAP and next_end - start <= PLOT_CONTEXT_MAX:
+            candidates.append((start, next_end))
+    if not candidates:
+        return start, end
+    # Previous dialogue usually supplies the missing subject or question.
+    return min(candidates, key=lambda pair: (pair[0] == start, pair[1] - pair[0]))
+
+
+def _protect_dialogue_segments(job: dict, jdir: Path, segments: list[dict]) -> str:
+    """Align plot cuts to subtitle boundaries and merge continuous dialogue."""
+    cues_by_src = _subtitle_cues_by_src(job, jdir)
+    aligned = 0
+    for seg in segments:
+        if seg.get("outro"):
+            continue
+        src = str(seg.get("src") or "")
+        cues = cues_by_src.get(src)
+        if not cues:
+            continue
+        start = float(seg.get("start") or 0)
+        end = start + float(seg.get("duration") or 0)
+        new_start, new_end = _align_to_subtitle_cues(start, end, cues)
+        if not str(seg.get("reason") or "").startswith("钩子:"):
+            new_start, new_end = _expand_short_dialogue(new_start, new_end, cues)
+        if abs(new_start - start) > 0.02 or abs(new_end - end) > 0.02:
+            seg["start"] = round(new_start, 3)
+            seg["duration"] = round(new_end - new_start, 3)
+            aligned += 1
+
+    selected_ranges = [
+        (
+            seg.get("src"),
+            float(seg.get("start") or 0),
+            float(seg.get("start") or 0) + float(seg.get("duration") or 0),
+            id(seg),
+        )
+        for seg in segments
+        if not seg.get("outro")
+    ]
+    merged: list[dict] = []
+    merge_count = 0
+    for seg in segments:
+        if not merged or seg.get("outro"):
+            merged.append(seg)
+            continue
+        previous = merged[-1]
+        previous_end = float(previous.get("start") or 0) + float(previous.get("duration") or 0)
+        current_start = float(seg.get("start") or 0)
+        gap_contains_selected_clip = any(
+            src == seg.get("src")
+            and segment_id not in {id(previous), id(seg)}
+            and other_start < current_start
+            and other_end > previous_end
+            for src, other_start, other_end, segment_id in selected_ranges
+        )
+        if (
+            not previous.get("outro")
+            and previous.get("src") == seg.get("src")
+            and 0 <= current_start - previous_end <= PLOT_MERGE_GAP
+            and not gap_contains_selected_clip
+        ):
+            current_end = current_start + float(seg.get("duration") or 0)
+            previous["duration"] = round(max(previous_end, current_end) - float(previous.get("start") or 0), 3)
+            reasons = [str(previous.get("reason") or "").strip(), str(seg.get("reason") or "").strip()]
+            previous["reason"] = " / ".join(reason for reason in reasons if reason)
+            merge_count += 1
+        else:
+            merged.append(seg)
+    segments[:] = merged
+
+    notes = []
+    if aligned:
+        notes.append(f"{aligned} 个片段已对齐完整对白")
+    if merge_count:
+        notes.append(f"{merge_count} 组连续对白已合并")
+    return "，".join(notes)
+
+
+_PLOT_IMPORTANCE = {
+    "cliffhanger": 8,
+    "climax": 6,
+    "conflict": 5,
+    "reversal": 5,
+    "twist": 5,
+    "reveal": 4,
+    "shock": 4,
+    "establish": 2,
+    "setup": 2,
+    "introduc": 2,
+    "inciting": 2,
+    "悬念": 8,
+    "高潮": 6,
+    "冲突": 5,
+    "反转": 5,
+    "揭露": 4,
+    "铺垫": 2,
+    "引入": 2,
+}
+
+
+def _fit_protected_plot_duration(job: dict, segments: list[dict]) -> str:
+    """Converge after cue alignment by dropping whole weak scenes only."""
+    target = float((job.get("options") or {}).get("target_duration") or DEFAULT_TARGET)
+    limit = target * 1.10
+    removed = 0
+
+    def total() -> float:
+        return sum(float(seg.get("duration") or 0) for seg in segments if not seg.get("outro"))
+
+    def importance(seg: dict) -> int:
+        reason = str(seg.get("reason") or "").lower()
+        return sum(weight for keyword, weight in _PLOT_IMPORTANCE.items() if keyword in reason)
+
+    while total() > limit + 0.05 and len(segments) > 3:
+        candidates = range(1, len(segments) - 1)
+        drop_index = min(
+            candidates,
+            key=lambda index: (importance(segments[index]), float(segments[index].get("duration") or 0)),
+        )
+        segments.pop(drop_index)
+        removed += 1
+    return f"为保持完整对白，已整段移除 {removed} 个次要场景" if removed else ""
+
+
+def _extend_last_segment_tail(job: dict, jdir: Path, segments: list[dict], pad: float = ENDING_TAIL_PAD) -> str:
     if not segments:
         return ""
     last_index = next((i for i in range(len(segments) - 1, -1, -1) if not segments[i].get("outro")), None)
@@ -159,32 +356,20 @@ def _extend_last_segment_tail(job: dict, segments: list[dict], pad: float = ENDI
     media_duration = float(media.get("duration") or 0)
     start = float(last.get("start") or 0)
     duration = float(last.get("duration") or 0)
+    cues = _subtitle_cues_by_src(job, jdir).get(str(last.get("src") or ""))
+    if cues:
+        _, aligned_end = _align_to_subtitle_cues(start, start + duration, cues)
+        if aligned_end > start + duration + 0.02:
+            last["duration"] = round(aligned_end - start, 3)
+            return "结尾已对齐完整对白"
+        return ""
     available = max(0.0, media_duration - start - duration)
-    extra = min(float(pad), available)
+    # Without subtitles, keep only a tiny visual tail. Never pull a full next line.
+    extra = min(float(pad), available, 0.2)
     if extra <= 0.05:
         return ""
     last["duration"] = round(duration + extra, 3)
-    return f"结尾片段已自动延长 {extra:.1f}s，避免对白/场景被截断"
-
-
-def _protect_dialogue_segments(job: dict, segments: list[dict]) -> str:
-    changed = 0
-    for seg in segments:
-        if seg.get("outro"):
-            continue
-        duration = float(seg.get("duration") or 0)
-        if duration >= PLOT_MIN_DIALOGUE_CLIP:
-            continue
-        media = _media_for_src(job, str(seg.get("src") or ""))
-        if not media:
-            continue
-        start = float(seg.get("start") or 0)
-        media_duration = float(media.get("duration") or 0)
-        new_duration = min(PLOT_MIN_DIALOGUE_CLIP, max(duration, media_duration - start))
-        if new_duration > duration + 0.05:
-            seg["duration"] = round(new_duration, 3)
-            changed += 1
-    return f"已自动延长 {changed} 个过短对白片段" if changed else ""
+    return f"结尾片段已保留 {extra:.1f}s 画面余量"
 
 
 def _add_script_notes(job: dict, notes: list[str]) -> None:
@@ -267,7 +452,7 @@ def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, 
                 new_start = max(0.0, media_duration - new_duration)
             last["start"] = round(new_start, 3)
             last["duration"] = round(new_duration, 3)
-    _extend_last_segment_tail(job, segments)
+    _extend_last_segment_tail(job, jdir, segments)
     return segments, tts.get("audio"), tts.get("subtitles")
 
 
@@ -282,8 +467,10 @@ def run(job: dict, jdir: Path) -> None:
         return
     if opts.get("mode") == "plot":
         segments = _plot_segments(job, jdir)
+        dialogue_note = _protect_dialogue_segments(job, jdir, segments)
         segments, safety_note = _apply_safety_filter(job, jdir, segments)
-        _add_script_notes(job, [safety_note, _protect_dialogue_segments(job, segments), _extend_last_segment_tail(job, segments)])
+        duration_note = _fit_protected_plot_duration(job, segments)
+        _add_script_notes(job, [safety_note, dialogue_note, duration_note, _extend_last_segment_tail(job, jdir, segments)])
         _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="plot")
         return
