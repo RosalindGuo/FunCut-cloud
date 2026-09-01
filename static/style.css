@@ -1301,7 +1301,7 @@ body::before {
 .app-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 214px minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
 }
 
 .primary-sidebar {
@@ -1311,7 +1311,7 @@ body::before {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 22px 14px 16px;
+  padding: 24px 16px 18px;
   border-right: 1px solid #252a31;
   background: #111318;
 }
@@ -1319,15 +1319,15 @@ body::before {
 .sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-height: 48px;
-  padding: 0 8px;
+  gap: 12px;
+  min-height: 50px;
+  padding: 0 10px;
 }
 
 .sidebar-brand > div:last-child { display: grid; gap: 2px; }
-.sidebar-brand strong { color: #f7f8fa; font-size: 19px; }
-.sidebar-brand span { color: #7f8792; font-size: 10px; }
-.sidebar-brand .brand-mark { width: 36px; height: 36px; font-size: 18px; }
+.sidebar-brand strong { color: #f7f8fa; font-size: 20px; }
+.sidebar-brand span { color: #7f8792; font-size: 11px; }
+.sidebar-brand .brand-mark { width: 38px; height: 38px; font-size: 19px; }
 
 .sidebar-nav {
   display: grid;
@@ -1336,33 +1336,33 @@ body::before {
 }
 
 .sidebar-label {
-  padding: 16px 12px 6px;
+  padding: 18px 13px 7px;
   color: #656d78;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
 }
 
 .sidebar-item,
 .admin-link.sidebar-item {
   width: 100%;
-  min-height: 42px;
+  min-height: 48px;
   display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-columns: 28px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 10px;
+  padding: 10px 12px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: #aab1bb;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 650;
   text-align: left;
   text-decoration: none;
 }
 
 .sidebar-item:has(.nav-count) {
-  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
 }
 
 .nav-count {
@@ -1392,12 +1392,12 @@ body::before {
 }
 
 .nav-icon {
-  width: 25px;
-  height: 25px;
+  width: 27px;
+  height: 27px;
   display: grid;
   place-items: center;
   color: inherit;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 500;
 }
 
@@ -1408,8 +1408,8 @@ body::before {
   padding: 13px 12px 4px;
   border-top: 1px solid #252a31;
 }
-.sidebar-foot span { color: #a8afb8; font-size: 11px; font-weight: 700; }
-.sidebar-foot small { color: #626a75; font-size: 10px; }
+.sidebar-foot span { color: #a8afb8; font-size: 12px; font-weight: 700; }
+.sidebar-foot small { color: #626a75; font-size: 11px; }
 
 .app-content { min-width: 0; }
 
@@ -2117,4 +2117,97 @@ input[type="file"] {
     border-bottom: 1px solid #2d343d;
   }
   .launch-summary div:last-child { border-bottom: 0; }
+}
+
+/* Compact Vue-inspired layout for the original workbench basic settings. */
+.mode-config-section {
+  display: grid;
+  gap: 14px;
+}
+.mode-config-section .form-section-head { margin-bottom: 0; }
+.primary-media-upload {
+  min-height: 118px;
+  border: 1px dashed #485361;
+  border-radius: 7px;
+  background: #101419;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: border-color .16s, background .16s;
+}
+.primary-media-upload:hover {
+  border-color: #647184;
+  background: #121820;
+}
+.primary-media-upload input,
+.outro-upload input { display: none; }
+.primary-media-upload-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: #152644;
+  color: #4b8cff;
+  font-size: 25px;
+  line-height: 1;
+}
+.primary-media-upload strong { color: #eef1f5; font-size: 14px; }
+.primary-media-upload small { color: #8f9aaa; font-size: 11px; }
+.output-spec-row,
+.audio-level-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.audio-level-row label { align-content: start; }
+.audio-level-row input[type="range"] {
+  min-height: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  accent-color: #2584f5;
+}
+.audio-level-row output {
+  color: #f4f6f8;
+  font-size: 12px;
+  font-weight: 700;
+}
+.outro-upload {
+  min-height: 44px;
+  border: 1px dashed #46515f;
+  border-radius: 7px;
+  background: #101419;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  color: #dce2ea;
+}
+.outro-upload:hover { border-color: #647184; background: #121820; }
+.outro-upload span { color: #aeb8c5; }
+.outro-upload strong { font-size: 12px; }
+
+/* Keep the active job visible at the top of the right rail after submission. */
+.side-stack #progress-card {
+  order: 1;
+  max-height: calc(100vh - 122px);
+  overflow: auto;
+  border-color: #3b4552;
+}
+.side-stack #launch-card { order: 2; }
+#progress-card .section-title {
+  position: sticky;
+  top: -1px;
+  z-index: 2;
+  margin: -1px -1px 12px;
+  padding: 1px 1px 11px;
+  background: #14171c;
+  border-bottom: 1px solid #2d343d;
+}
+@media (max-width: 760px) {
+  .output-spec-row,
+  .audio-level-row { grid-template-columns: 1fr; }
+  .primary-media-upload { min-height: 106px; }
+  .side-stack #progress-card { max-height: none; overflow: visible; }
 }

@@ -36,9 +36,16 @@ _STAGE_FUNCS = {
 
 
 def _asr_ready() -> bool:
-    return bool(settings.dashscope_api_key) or (
-        settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
-    )
+    if settings.asr.provider == "zhuque":
+        return bool(
+            settings.zhuque.enabled
+            and settings.zhuque.base_url
+            and settings.zhuque.stream_id
+            and settings.zhuque.asr_task_code
+        )
+    if settings.asr.provider == "funasr_server":
+        return bool(settings.asr.base_url)
+    return bool(settings.dashscope_api_key)
 
 
 def submit(job_id: str) -> None:

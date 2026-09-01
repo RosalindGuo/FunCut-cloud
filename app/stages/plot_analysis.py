@@ -8,7 +8,7 @@ import requests
 
 from .. import jobstore
 from ..config import settings
-from . import zhuque_client
+from . import plot_quality, zhuque_client
 from .llm_json import parse_json_object
 
 
@@ -16,8 +16,8 @@ HTTP = requests.Session()
 HTTP.trust_env = False
 
 MAX_RETRIES = 2
-HOOK_MAX = 3.0
-MIN_SEG = 1.5
+HOOK_MAX = plot_quality.POLICY.hook_max_seconds
+MIN_SEG = plot_quality.POLICY.minimum_segment_seconds
 MAX_CANDIDATES_PER_VIDEO = 6
 MAX_FALLBACK_VIDEOS = 3
 MAX_SINGLE_PASS_CHARACTERS = 6500
@@ -36,14 +36,18 @@ Create a highlight edit around {target} seconds that can be understood without n
 
 Rules:
 1. Output JSON only.
-2. Select one strong hook: conflict, reversal, identity reveal, emotional collapse, or cliffhanger. Hook must be no more than 3 seconds.
+2. Select one strong hook: conflict, reversal, identity reveal, emotional collapse, or cliffhanger. Hook must be no more than {hook_max} seconds.
 3. Select story segments in narrative order. Segments may come from different videos, but the final edit must make sense.
 4. Each story segment should be a complete scene of 3-10 seconds when possible.
 5. Cut points must stay on subtitle sentence boundaries.
-6. Total story-segment duration should be close to {target} seconds, preferably 80%-110%.
+6. Total selected duration, including the opening hook, must be between {minimum_duration} and {maximum_duration} seconds for the {target}-second target.
 7. Do not jump backward inside the same video unless the segment is clearly a flashback.
 8. Build one causal story, not a list of exciting but disconnected events. Avoid selecting two clips that repeat the same meeting, proposal, or reveal.
 9. The final item in segments must be an unresolved conflict, revelation, threat, or question that works as a closing cliffhanger. Prefix its reason with "ENDING_HOOK:".
+10. Treat people in different videos as different characters unless names, relationships, or dialogue explicitly prove they are the same person.
+11. A cross-video jump must include a dialogue bridge that explains the new character, place, or time. Do not jump directly into an unrelated conversation.
+12. Never start a scene on a reply such as "No", "Yes", "Yeah", "But", "Well", or "That's" without including the question or statement it answers.
+13. Selected ranges from the same video must not overlap.
 
 JSON format:
 {{
@@ -128,11 +132,15 @@ Subtitle timeline:
 - Do not repeat the same story event from different videos.
 - Treat opening recap/preview subtitles as a separate summary layer. A recap may supply the opening hook, but do not mix recap exposition with later full scenes that repeat the same events.
 - Prefer a small number of coherent scene blocks over many isolated exciting lines. Every transition must preserve the active character, conflict, or direct cause-and-effect.
+- Treat characters in different videos as different people unless names, relationships, or dialogue explicitly establish identity. Never infer that two visually unseen speakers are the same person merely because both are men or women.
+- Every cross-video transition must include a dialogue bridge that establishes the new character, time, place, or direct consequence. If no bridge exists, keep the story within the current coherent scene.
 - Select complete dialogue exchanges, not isolated one-line fragments. Prefer 3-10 second scenes.
+- Never begin a scene with a dependent reply such as "No", "Yes", "Yeah", "But", "Well", "That's", or "the same" unless the preceding question or statement is included.
+- Selected time ranges from the same source video must never overlap.
 - Every start and end must match the supplied subtitle sentence boundaries.
 - The final segment must come from the latest narrative point and be a strong unresolved conflict, revelation, threat, or question. Never move an earlier recap or duplicated event to the end. Prefix its reason with ENDING_HOOK:.
 - Avoid ending on routine action, logistics, greetings, or ordinary dialogue.
-- Keep the total selected story duration close to {int(target)} seconds.
+ - Keep total selected duration, including the opening hook, between {max(1, int(plot_quality.POLICY.minimum_duration(target)))} and {max(1, int(plot_quality.POLICY.maximum_duration(target)))} seconds.
 
 Subtitle timeline:
 {subtitle_timeline}"""
@@ -158,47 +166,7 @@ Subtitle timeline:
 
 
 def _validate(plot: dict, media: list[dict], target: float) -> list[str]:
-    problems = []
-    n = len(media)
-
-    def check_clip(clip: dict, name: str, max_len: float | None = None) -> None:
-        if not isinstance(clip, dict):
-            problems.append(f"{name} is not an object")
-            return
-        vi = clip.get("video")
-        if not isinstance(vi, int) or not (0 <= vi < n):
-            problems.append(f"{name}.video is invalid: {vi!r}")
-            return
-        try:
-            start, end = float(clip["start"]), float(clip["end"])
-        except (KeyError, TypeError, ValueError):
-            problems.append(f"{name} has invalid start/end")
-            return
-        duration = float(media[vi]["duration"])
-        if not (0 <= start < end <= duration + 0.5):
-            problems.append(f"{name} time range is out of bounds: {start}-{end} / video {vi} {duration:.1f}s")
-        if end - start < 0.5:
-            problems.append(f"{name} is too short: {end - start:.1f}s")
-        if max_len and end - start > max_len + 0.51:
-            problems.append(f"{name} exceeds {max_len}s: {end - start:.1f}s")
-
-    check_clip(plot.get("hook"), "hook", max_len=HOOK_MAX)
-    segments = plot.get("segments")
-    if not isinstance(segments, list) or not segments:
-        problems.append("segments is empty")
-    else:
-        for i, seg in enumerate(segments):
-            check_clip(seg, f"segments[{i}]")
-        total = sum(
-            float(s.get("end", 0)) - float(s.get("start", 0))
-            for s in segments
-            if isinstance(s, dict)
-        )
-        if total < target * 0.6:
-            problems.append(f"story segments are too short: {total:.1f}s, target {target:.1f}s")
-        if total > target * 1.15:
-            problems.append(f"story segments are too long: {total:.1f}s, target {target:.1f}s")
-    return problems
+    return plot_quality.validate_plot(plot, media, target)
 
 
 def _normalize_clip(clip: dict) -> dict:
@@ -276,32 +244,8 @@ def _sort_segments_for_continuity(plot: dict) -> tuple[dict, str]:
     return fixed, "已按素材顺序校正剧情片段，避免同一素材内时间线回跳"
 
 
-_ENDING_HOOK_WEIGHTS = {
-    "ending_hook": 12,
-    "cliffhanger": 8,
-    "climax": 6,
-    "conflict": 5,
-    "reversal": 5,
-    "twist": 5,
-    "reveal": 4,
-    "shock": 4,
-    "confrontation": 4,
-    "threat": 4,
-    "悬念": 8,
-    "高潮": 6,
-    "冲突": 5,
-    "反转": 5,
-    "揭露": 4,
-    "震惊": 4,
-    "对峙": 4,
-    "威胁": 4,
-    "结尾钩子": 12,
-}
-
-
 def _ending_hook_score(seg: dict) -> int:
-    reason = str(seg.get("reason") or "").lower()
-    return sum(weight for keyword, weight in _ENDING_HOOK_WEIGHTS.items() if keyword in reason)
+    return plot_quality.ending_hook_score(seg)
 
 
 def _promote_ending_hook(plot: dict) -> tuple[dict, str]:
@@ -331,75 +275,11 @@ def _promote_ending_hook(plot: dict) -> tuple[dict, str]:
 
 
 def _narrative_quality_problems(plot: dict) -> list[str]:
-    segments = [seg for seg in (plot.get("segments") or []) if isinstance(seg, dict)]
-    if not segments:
-        return ["No usable story segments were selected."]
-    final = segments[-1]
-    latest_video = max(int(seg.get("video", 0)) for seg in segments)
-    problems = []
-    if int(final.get("video", 0)) != latest_video:
-        problems.append("The ending jumps backward to an earlier source video instead of the latest narrative point.")
-    if _ending_hook_score(final) < 5:
-        problems.append("The final segment is routine dialogue rather than an unresolved conflict, revelation, threat, or cliffhanger.")
-    return problems
+    return plot_quality.narrative_quality_problems(plot)
 
 
 def _fit_duration(plot: dict, media: list[dict], target: float) -> tuple[dict, str]:
-    segments = plot.get("segments")
-    if not isinstance(segments, list):
-        return plot, ""
-    budget = target * 1.10
-    fitted = []
-    total = 0.0
-    dropped = 0
-    trimmed = False
-    for seg in segments:
-        if not isinstance(seg, dict):
-            continue
-        try:
-            vi = int(seg["video"])
-            start = max(0.0, float(seg["start"]))
-            end = min(float(seg["end"]), float(media[vi]["duration"]))
-        except (KeyError, TypeError, ValueError, IndexError):
-            fitted.append(seg)
-            continue
-        dur = end - start
-        if dur <= 0:
-            continue
-        remaining = budget - total
-        if remaining <= 0:
-            dropped += 1
-            continue
-        if dur > remaining:
-            if remaining >= MIN_SEG:
-                new_seg = dict(seg)
-                new_seg["video"] = vi
-                new_seg["start"] = round(start, 3)
-                new_seg["end"] = round(start + remaining, 3)
-                new_seg["reason"] = str(new_seg.get("reason") or "") + "（已按目标时长自动裁剪）"
-                fitted.append(new_seg)
-                total += remaining
-                trimmed = True
-            else:
-                dropped += 1
-            continue
-        new_seg = dict(seg)
-        new_seg["video"] = vi
-        new_seg["start"] = round(start, 3)
-        new_seg["end"] = round(end, 3)
-        fitted.append(new_seg)
-        total += dur
-    if len(fitted) == len(segments) and not trimmed:
-        return plot, ""
-    fixed = dict(plot)
-    fixed["segments"] = fitted
-    note = f"已按目标时长自动适配: 保留 {len(fitted)} 段"
-    if dropped:
-        note += f"，删除 {dropped} 段"
-    if trimmed:
-        note += "，裁剪 1 段"
-    note += f"，剧情片段约 {total:.1f}s"
-    return fixed, note
+    return plot_quality.fit_selection_duration(plot, media, target)
 
 
 def _prepare_plot(plot: dict, media: list[dict], target: float) -> tuple[dict, str, list[str]]:
@@ -419,10 +299,7 @@ def _prepare_plot(plot: dict, media: list[dict], target: float) -> tuple[dict, s
 
 
 def _clip_duration(clip: dict) -> float:
-    try:
-        return max(0.0, float(clip["end"]) - float(clip["start"]))
-    except (KeyError, TypeError, ValueError):
-        return 0.0
+    return plot_quality.clip_duration(clip)
 
 
 def _trim_candidate_plot(plot: dict, max_segments: int = MAX_CANDIDATES_PER_VIDEO) -> dict:
@@ -663,7 +540,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
             continue
         structural_problems = [
             problem for problem in problems
-            if not problem.startswith("story segments are too ")
+            if "duration is too " not in problem
         ]
         if structural_problems:
             group_errors.append(f"第 {position} 组: {'; '.join(structural_problems[:2])}")
@@ -704,7 +581,13 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
 
 def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
     subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
-    prompt = PROMPT_TEMPLATE.format(target=int(target), subtitles=subtitle_timeline)
+    prompt = PROMPT_TEMPLATE.format(
+        target=int(target),
+        hook_max=f"{plot_quality.POLICY.hook_max_seconds:g}",
+        minimum_duration=f"{plot_quality.POLICY.minimum_duration(target):.1f}",
+        maximum_duration=f"{plot_quality.POLICY.maximum_duration(target):.1f}",
+        subtitles=subtitle_timeline,
+    )
     last_problems: list[str] = []
     for attempt in range(MAX_RETRIES + 1):
         job["stages"]["plot_analysis"]["message"] = f"剧情筛选：分析 {attempt + 1}/{MAX_RETRIES + 1}"

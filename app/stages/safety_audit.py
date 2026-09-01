@@ -129,7 +129,7 @@ def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict],
         )
         ffmpeg_util.run([
             "-i", str(jdir / media["path"]), "-vf", vf,
-            "-frames:v", str(expected_sheets), "-vsync", "vfr",
+            "-frames:v", str(expected_sheets), "-fps_mode", "vfr",
             "-q:v", "4", str(pattern),
         ], desc=f"生成发布安全审核联系表 {video_index + 1}")
         created = sorted(out_dir.glob(f"video_{video_index}_sheet_*.jpg"))[:expected_sheets]

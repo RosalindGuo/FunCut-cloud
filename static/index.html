@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunCut 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=55">
+  <link rel="stylesheet" href="/static/style.css?v=58">
 </head>
 <body>
   <div class="app-shell">
@@ -121,16 +121,32 @@
           <div class="form-section-head">
             <span class="step-number">02</span>
             <div>
-              <div class="section-label">素材与输出</div>
+              <div class="section-label">基础配置</div>
               <p>上传原始视频并设置成片规格。</p>
             </div>
           </div>
-          <div class="file-grid media-file-grid">
-            <label>视频素材（可多选）
-              <input type="file" name="videos" accept="video/*" multiple required>
+          <label class="primary-media-upload">
+            <input type="file" name="videos" accept="video/*" multiple required>
+            <span class="primary-media-upload-icon">⇧</span>
+            <strong>上传短剧素材</strong>
+            <small>支持多选，上传顺序将作为剧情理解顺序</small>
+          </label>
+          <div id="video-order-panel" class="video-order-panel" style="display:none">
+            <div class="order-head">
+              <span>已选视频素材</span>
+              <small>拖拽卡片可调整剧情理解与剪辑顺序</small>
+            </div>
+            <ol id="video-order-list"></ol>
+          </div>
+          <div class="row output-spec-row">
+            <label>目标时长（秒）
+              <input type="number" name="target_duration" value="30" min="5" max="600">
             </label>
-            <label id="outro-row">片尾贴片（可选，追加到成品结尾）
-              <input type="file" name="outro" accept="video/*">
+            <label>成片画幅
+              <select name="orientation">
+                <option value="portrait">竖屏 1080×1920</option>
+                <option value="landscape">横屏 1920×1080</option>
+              </select>
             </label>
           </div>
           <div class="bgm-picker">
@@ -164,30 +180,21 @@
               <input type="file" name="bgm" accept="audio/*">
             </div>
           </div>
-          <div id="video-order-panel" class="video-order-panel" style="display:none">
-            <div class="order-head">
-              <span>已选视频素材</span>
-              <small>拖拽卡片可调整剧情理解与剪辑顺序</small>
-            </div>
-            <ol id="video-order-list"></ol>
-          </div>
-          <div class="row compact-row">
-            <label>目标时长（秒）
-              <input type="number" name="target_duration" value="30" min="5" max="600">
-            </label>
-            <label>画幅
-              <select name="orientation">
-                <option value="portrait">竖屏 1080×1920</option>
-                <option value="landscape">横屏 1920×1080</option>
-              </select>
-            </label>
+          <div class="row audio-level-row">
             <label>BGM 音量
-              <input type="number" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
+              <input type="range" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
+              <output id="bgm-volume-value">0.6</output>
             </label>
             <label>人声音量
-              <input type="number" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
+              <input type="range" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
+              <output id="voice-volume-value">1.0</output>
             </label>
           </div>
+          <label class="outro-upload" id="outro-row">
+            <input type="file" name="outro" accept="video/*">
+            <span>▣</span>
+            <strong id="outro-upload-label">添加片尾贴片（可选）</strong>
+          </label>
         </section>
 
         <section class="form-section mode-panel" id="narration-options" style="display:none">
@@ -610,6 +617,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=57"></script>
+  <script src="/static/app.js?v=58"></script>
 </body>
 </html>

@@ -1,5 +1,6 @@
 const $ = (sel) => document.querySelector(sel);
 let evtSource = null;
+let activeJobStatus = null;
 let currentUser = null;
 let currentCredits = null;
 let authMode = "login";
@@ -300,7 +301,8 @@ function updateLaunchSummary() {
   if (failedCount) issues.push(`${failedCount} 个视频无法读取，请移除后重新上传`);
   if (source === "upload" && !form.bgm?.files?.length) issues.push("请选择需要上传的 BGM 文件");
   const isChecking = pendingCount > 0;
-  const isReady = files > 0 && !issues.length;
+  const taskActive = ["uploading", "queued", "running"].includes(activeJobStatus);
+  const isReady = files > 0 && !issues.length && !taskActive;
 
   $("#launch-card").dataset.mode = mode;
   $("#launch-mode-title").textContent = modeCopy.title;
@@ -317,7 +319,9 @@ function updateLaunchSummary() {
     ? (isChecking ? "正在读取素材信息" : `已选择 ${files} 个视频素材`)
     : "上传素材后即可开始处理";
   const readyBadge = $(".launch-ready");
-  readyBadge.textContent = isReady
+  readyBadge.textContent = taskActive
+    ? "处理中"
+    : isReady
     ? "可提交"
     : isChecking
       ? "检查素材"
@@ -329,9 +333,11 @@ function updateLaunchSummary() {
             ? "待上传 BGM"
             : "待检查";
   readyBadge.classList.toggle("is-ready", isReady);
-  readyBadge.classList.toggle("has-issues", !isReady && !isChecking);
-  $("#launch-check-count").textContent = isReady ? "配置完整" : `${issues.length} 项待完成`;
-  $("#launch-check-list").innerHTML = isReady
+  readyBadge.classList.toggle("has-issues", !taskActive && !isReady && !isChecking);
+  $("#launch-check-count").textContent = taskActive ? "任务处理中" : isReady ? "配置完整" : `${issues.length} 项待完成`;
+  $("#launch-check-list").innerHTML = taskActive
+    ? "<li>当前任务完成后可再次提交</li>"
+    : isReady
     ? "<li>素材与必要配置均已就绪</li>"
     : issues.map((issue) => `<li>${escapeHtml(issue)}</li>`).join("");
   $("#launch-check").classList.toggle("is-ready", isReady);
@@ -851,7 +857,15 @@ $("#video-order-list").addEventListener("dragend", () => {
 });
 
 $("#job-form").bgm?.addEventListener("change", updateLaunchSummary);
-$("#job-form").outro?.addEventListener("change", updateLaunchSummary);
+$("#job-form").outro?.addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  $("#outro-upload-label").textContent = file ? file.name : "添加片尾贴片（可选）";
+  updateLaunchSummary();
+});
+for (const [name, outputId] of [["bgm_volume", "#bgm-volume-value"], ["voice_volume", "#voice-volume-value"]]) {
+  const input = $("#job-form")[name];
+  input?.addEventListener("input", () => { $(outputId).textContent = input.value; });
+}
 
 let drag = null;
 function stageRect() { return stage.getBoundingClientRect(); }
@@ -1086,6 +1100,8 @@ $("#job-form").addEventListener("submit", async (e) => {
   }
   const form = e.target;
   const btn = $("#submit-btn");
+  activeJobStatus = "uploading";
+  updateLaunchSummary();
   btn.disabled = true;
   btn.textContent = "上传中...";
 
@@ -1153,13 +1169,15 @@ $("#job-form").addEventListener("submit", async (e) => {
       updateCreditUI(currentCredits);
       updateBillingPreview();
     }
+    activeJobStatus = "queued";
     watchJob(id);
     refreshJobList();
   } catch (err) {
+    activeJobStatus = null;
     alert("提交失败：" + err.message);
   } finally {
-    btn.disabled = false;
     btn.textContent = "开始生成";
+    updateLaunchSummary();
   }
 });
 
@@ -1175,8 +1193,12 @@ function watchJob(id) {
   evtSource = new EventSource(`/api/jobs/${id}/events`);
   evtSource.onmessage = (e) => {
     const job = JSON.parse(e.data);
+    activeJobStatus = job.status;
+    updateLaunchSummary();
     renderStages(job);
     if (job.status === "done" || job.status === "failed") {
+      activeJobStatus = null;
+      updateLaunchSummary();
       evtSource.close();
       renderResult(job);
       loadCreditsPanel().catch(() => {});
@@ -1271,7 +1293,22 @@ function userStageGroups(job) {
     ],
   };
   const groups = defs[mode] || defs.beat;
-  return groups.map((group) => aggregateUserStage(job, group));
+  const aggregated = groups.map((group) => aggregateUserStage(job, group));
+  if (job.status === "failed") {
+    const failedIndex = aggregated.findIndex((group) => group.status === "failed");
+    if (failedIndex >= 0) {
+      for (let index = failedIndex + 1; index < aggregated.length; index += 1) {
+        aggregated[index] = {
+          ...aggregated[index],
+          status: "pending",
+          message: "等待重新提交",
+          progress: 0,
+          elapsed: "",
+        };
+      }
+    }
+  }
+  return aggregated;
 }
 
 function aggregateUserStage(job, group) {

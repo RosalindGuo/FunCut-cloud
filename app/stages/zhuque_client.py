@@ -113,7 +113,13 @@ def call_text_task(
     return _poll_task(task_no)
 
 
-def call_raw_task(task_code: str, variables: dict, prompt: str = "") -> dict:
+def call_raw_task(
+    task_code: str,
+    variables: dict,
+    prompt: str = "",
+    audios: list[str] | None = None,
+    poll_timeout: int | None = None,
+) -> dict:
     _check_config(task_code)
     zq = settings.zhuque
     client_request_id = f"funcut-{uuid.uuid4().hex}"
@@ -125,6 +131,8 @@ def call_raw_task(task_code: str, variables: dict, prompt: str = "") -> dict:
     }
     if prompt:
         payload["prompt"] = prompt
+    if audios:
+        payload["audios"] = audios
 
     submit_resp = HTTP.post(
         f"{zq.base_url}/ai/v1/toText",
@@ -146,7 +154,7 @@ def call_raw_task(task_code: str, variables: dict, prompt: str = "") -> dict:
     task_no = str(data.get("task_no") or submit_data.get("task_no") or "").strip()
     if not task_no:
         raise RuntimeError(f"Zhuque toText did not return task_no: {submit_data}")
-    return _poll_raw_task(task_no)
+    return _poll_raw_task(task_no, timeout=poll_timeout)
 
 
 def call_audio_task(
@@ -243,16 +251,17 @@ def _poll_task(task_no: str) -> dict:
     raise RuntimeError(f"Zhuque task timed out: {task_no}, last={last_payload}")
 
 
-def _poll_raw_task(task_no: str) -> dict:
+def _poll_raw_task(task_no: str, timeout: int | None = None) -> dict:
     zq = settings.zhuque
-    deadline = time.time() + zq.timeout
+    effective_timeout = timeout if timeout is not None else zq.timeout
+    deadline = time.time() + effective_timeout
     last_payload = {}
     while time.time() < deadline:
         resp = HTTP.post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},
-            timeout=min(30, zq.timeout),
+            timeout=min(30, effective_timeout),
         )
         if resp.status_code >= 400:
             raise RuntimeError(f"Zhuque queryTask API {resp.status_code}: {resp.text[:500]}")
@@ -272,7 +281,13 @@ def _poll_raw_task(task_no: str) -> dict:
 def process_audio(url: str, client_request_id: str, audio_type: int = 1, container: str = "wav") -> list[str]:
     _check_base_config()
     zq = settings.zhuque
+    if not zq.system.strip() or not zq.auth_id.strip():
+        raise ZhuqueConfigError("朱雀音频调用身份缺少: ZHUQUE_SYSTEM / ZHUQUE_AUTH_ID")
     payload = {
+        # processAudio requires identity in the body as well as gateway headers.
+        "system": zq.system,
+        "operator": "FunCut",
+        "operator_id": zq.auth_id,
         "service": "audio_process",
         "type": audio_type,
         "container": container,

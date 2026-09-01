@@ -6,12 +6,14 @@ https://help.aliyun.com/zh/model-studio/
 注意:混剪后时间轴已变,SRT 仅作为源视频的字幕产物提供下载,不烧录进成品。
 """
 import time
+import uuid
 from pathlib import Path
 
 import requests
 
 from .. import ffmpeg_util
 from ..config import settings
+from . import zhuque_client
 
 HTTP = requests.Session()
 HTTP.trust_env = False
@@ -125,6 +127,56 @@ def _use_funasr_server() -> bool:
     return settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
 
 
+def _use_zhuque_asr() -> bool:
+    return (
+        settings.asr.provider == "zhuque"
+        and zhuque_client.configured(settings.zhuque.asr_task_code)
+    )
+
+
+def _zhuque_result_to_srt(result: dict) -> str:
+    srt_text = str(result.get("srt_text") or "").strip()
+    if srt_text:
+        return srt_text + "\n"
+
+    blocks = []
+    for index, item in enumerate(result.get("result") or [], start=1):
+        text = str(item.get("content") or item.get("text") or "").strip()
+        start = str(item.get("start_time") or "").strip()
+        end = str(item.get("end_time") or "").strip()
+        if text and start and end:
+            blocks.append(f"{index}\n{start} --> {end}\n{text}\n")
+    if not blocks:
+        raise RuntimeError(f"朱雀 ASR 未返回字幕内容: {str(result)[:500]}")
+    return "\n".join(blocks)
+
+
+def _transcribe_zhuque(local_audio: Path) -> str:
+    # Zhuque file transcription requires a reachable URL. Reuse the configured
+    # temporary OSS bucket and remove the object after the asynchronous task ends.
+    from .safety_audit import _bucket
+
+    bucket = _bucket()
+    key = f"clipflow-asr/{uuid.uuid4().hex}/{local_audio.name}"
+    try:
+        bucket.put_object_from_file(key, str(local_audio))
+        lifetime = max(settings.asr.timeout, settings.zhuque.timeout) + 600
+        audio_url = bucket.sign_url("GET", key, lifetime)
+        result = zhuque_client.call_raw_task(
+            settings.zhuque.asr_task_code,
+            {},
+            prompt="Transcribe the supplied audio faithfully in its original language.",
+            audios=[audio_url],
+            poll_timeout=settings.asr.timeout,
+        )
+        return _zhuque_result_to_srt(result)
+    finally:
+        try:
+            bucket.delete_object(key)
+        except Exception:
+            pass
+
+
 def _transcribe_funasr_server(local_audio: Path) -> str:
     url = f"{settings.asr.base_url}/transcribe"
     with open(local_audio, "rb") as fh:
@@ -191,7 +243,9 @@ def _transcribe_with_retry(job: dict, local_audio: Path, video_index: int, total
                 if attempt == 0 else f"重新识别字幕 {video_index + 1}/{total}"
             )
             jobstore.save(job)
-            if _use_funasr_server():
+            if _use_zhuque_asr():
+                srt_text = _transcribe_zhuque(local_audio)
+            elif _use_funasr_server():
                 srt_text = _transcribe_funasr_server(local_audio)
             else:
                 oss_url = _upload(_get_policy(), local_audio)
@@ -228,7 +282,11 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(["-i", str(jdir / media["path"]), "-vn", "-ac", "1",
                          "-ar", "16000", "-c:a", "aac", "-b:a", "48k", str(m4a)],
                         desc="提取转写音频")
-        usage_prefix = "funasr_server" if _use_funasr_server() else "aliyun_asr"
+        usage_prefix = (
+            "zhuque_asr" if _use_zhuque_asr()
+            else "funasr_server" if _use_funasr_server()
+            else "aliyun_asr"
+        )
         jobstore.add_usage(job, f"{usage_prefix}_audio_seconds", float(media.get("duration") or 0))
         jobstore.add_usage(job, f"{usage_prefix}_requests", 1)
         srt_map[str(i)] = _transcribe_with_retry(job, m4a, i, total)
