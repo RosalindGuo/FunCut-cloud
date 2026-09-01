@@ -486,6 +486,92 @@ def _deterministic_candidate_merge(candidates: list[dict], media: list[dict], ta
     return plot
 
 
+def _clips_overlap(left: dict, right: dict) -> bool:
+    try:
+        if int(left["video"]) != int(right["video"]):
+            return False
+        overlap_start = max(float(left["start"]), float(right["start"]))
+        overlap_end = min(float(left["end"]), float(right["end"]))
+    except (KeyError, TypeError, ValueError):
+        return True
+    return overlap_end - overlap_start > plot_quality.POLICY.overlap_tolerance_seconds
+
+
+def _supplement_short_plot(
+    plot: dict,
+    candidates: list[dict],
+    media: list[dict],
+    target: float,
+) -> tuple[dict, str, list[str]]:
+    """Fill a valid but short global draft with non-overlapping candidate scenes."""
+    prepared, _note, problems = _prepare_plot(plot, media, target)
+    quality_problems = _narrative_quality_problems(prepared)
+    shortfall = [problem for problem in problems if "total selected duration is too short" in problem]
+    other_problems = [problem for problem in problems if problem not in shortfall]
+    if not shortfall or other_problems or quality_problems:
+        return prepared, "", problems + quality_problems
+
+    segments = [dict(seg) for seg in (prepared.get("segments") or []) if isinstance(seg, dict)]
+    if not segments:
+        return prepared, "", problems
+    original_ending = dict(segments[-1])
+    hook = prepared.get("hook")
+    occupied = [clip for clip in [hook, *segments] if isinstance(clip, dict)]
+    minimum = plot_quality.POLICY.minimum_duration(target)
+    maximum = plot_quality.POLICY.maximum_duration(target)
+    total = sum(_clip_duration(clip) for clip in occupied)
+
+    pool = []
+    for candidate in candidates:
+        for clip in [candidate.get("hook"), *(candidate.get("segments") or [])]:
+            if not isinstance(clip, dict):
+                continue
+            try:
+                normalized = _normalize_clip(clip)
+                video_index = int(normalized["video"])
+                normalized["start"] = max(0.0, float(normalized["start"]))
+                normalized["end"] = min(float(normalized["end"]), float(media[video_index]["duration"]))
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            if _clip_duration(normalized) < plot_quality.POLICY.minimum_segment_seconds:
+                continue
+            if any(_clips_overlap(normalized, selected) for selected in occupied):
+                continue
+            pool.append(normalized)
+
+    pool.sort(key=lambda clip: (int(clip["video"]), float(clip["start"]), float(clip["end"])))
+    added = []
+    for clip in pool:
+        if total >= minimum - 0.01:
+            break
+        if any(_clips_overlap(clip, selected) for selected in [*occupied, *added]):
+            continue
+        duration = _clip_duration(clip)
+        if total + duration > maximum + 0.01:
+            continue
+        added.append(clip)
+        total += duration
+
+    if total < minimum - 0.01:
+        return prepared, "", problems
+
+    fixed = dict(prepared)
+    story = [*segments[:-1], *added]
+    story.sort(key=lambda clip: (int(clip["video"]), float(clip["start"])))
+    story.append(original_ending)
+    fixed["segments"] = story
+    fixed, _normalization_note = _normalize_plot(fixed)
+    final_problems = _validate(fixed, media, target)
+    final_quality_problems = _narrative_quality_problems(fixed)
+    if final_problems or final_quality_problems:
+        return prepared, "", final_problems + final_quality_problems
+    return (
+        fixed,
+        f"全局剧情时长不足，已从分组候选补入 {len(added)} 个完整场景至约 {total:.1f}s",
+        [],
+    )
+
+
 def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
     subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
     previous_plot = None
@@ -576,6 +662,18 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
             return plot, status
         previous_plot = plot
         revision_issues = problems[:5] + quality_problems[:3]
+    if previous_plot:
+        supplemented, supplement_note, supplement_problems = _supplement_short_plot(
+            previous_plot,
+            candidates,
+            job["media"],
+            target,
+        )
+        if not supplement_problems:
+            status = f"分组剧情分析完成：{len(story_groups)} 组候选经全局整合；{supplement_note}"
+            if group_errors:
+                status += f"；{len(group_errors)} 组候选已跳过"
+            return supplemented, status
     raise RuntimeError("全局剧情质量校验未通过: " + "; ".join((revision_issues or [])[:5]))
 
 

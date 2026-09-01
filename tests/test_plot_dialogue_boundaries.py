@@ -156,6 +156,48 @@ Yeah, but she got lost when she was four.
         self.assertEqual(fitted["segments"][-1]["end"], 84.0)
         self.assertFalse(any("too long" in p for p in plot_analysis._validate(fitted, media, 60.0)))
 
+    def test_short_global_plot_is_supplemented_from_group_candidates(self):
+        media = [{"duration": 140.0}]
+        plot = {
+            "hook": {"video": 0, "start": 0.0, "end": 3.0, "reason": "opening hook"},
+            "segments": [
+                {"video": 0, "start": 10.0, "end": 30.0, "reason": "setup"},
+                {"video": 0, "start": 40.0, "end": 60.0, "reason": "conflict"},
+                {"video": 0, "start": 100.0, "end": 120.0, "reason": "ending cliffhanger"},
+            ],
+        }
+        candidates = [{
+            "hook": {"video": 0, "start": 0.0, "end": 3.0, "reason": "duplicate hook"},
+            "segments": [
+                {"video": 0, "start": 20.0, "end": 28.0, "reason": "overlapping scene"},
+                {"video": 0, "start": 65.0, "end": 85.0, "reason": "reversal"},
+            ],
+        }]
+        fixed, note, problems = plot_analysis._supplement_short_plot(plot, candidates, media, 90.0)
+        self.assertEqual(problems, [])
+        self.assertIn("补入 1 个完整场景", note)
+        self.assertEqual(fixed["segments"][-1]["reason"], "ending cliffhanger")
+        self.assertIn(65.0, [segment["start"] for segment in fixed["segments"]])
+        self.assertNotIn(20.0, [segment["start"] for segment in fixed["segments"]])
+        self.assertFalse(plot_analysis._validate(fixed, media, 90.0))
+        self.assertFalse(plot_analysis._narrative_quality_problems(fixed))
+
+    def test_short_global_plot_still_fails_when_candidates_are_insufficient(self):
+        media = [{"duration": 140.0}]
+        plot = {
+            "hook": {"video": 0, "start": 0.0, "end": 3.0, "reason": "opening hook"},
+            "segments": [
+                {"video": 0, "start": 10.0, "end": 30.0, "reason": "setup"},
+                {"video": 0, "start": 100.0, "end": 120.0, "reason": "ending cliffhanger"},
+            ],
+        }
+        candidates = [{
+            "segments": [{"video": 0, "start": 12.0, "end": 20.0, "reason": "overlap only"}],
+        }]
+        _fixed, note, problems = plot_analysis._supplement_short_plot(plot, candidates, media, 90.0)
+        self.assertEqual(note, "")
+        self.assertTrue(any("too short" in problem for problem in problems))
+
     def test_safety_filter_runs_before_dialogue_alignment_without_partial_line(self):
         (self.root / "work" / "subtitle_0.srt").write_text(
             """1
