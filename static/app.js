@@ -49,6 +49,13 @@ function setAuthMode(mode) {
   }
 }
 
+function setRightRailView(view = "overview") {
+  const showingProgress = view === "progress";
+  $("#launch-card").style.display = showingProgress ? "none" : "";
+  $("#progress-card").style.display = showingProgress ? "" : "none";
+  document.querySelector(".side-stack").dataset.view = showingProgress ? "progress" : "overview";
+}
+
 function setAuthed(user) {
   currentUser = user;
   const authed = !!user;
@@ -62,7 +69,7 @@ function setAuthed(user) {
     currentCredits = null;
     updateCreditUI(null);
     $("#job-list").innerHTML = '<li class="dim">登录后查看我的任务</li>';
-    $("#progress-card").style.display = "none";
+    setRightRailView("overview");
     switchWorkspaceView("create", "create-card");
     if (evtSource) evtSource.close();
   } else {
@@ -152,6 +159,9 @@ function estimateBilling() {
   if (mode === "plot") {
     const extra = Math.max(0, Math.ceil(Math.max(seconds - 120, 0) / 60));
     return { amount: 5 + extra * 3, title: "高光剧情混剪", rule: "2分钟内5积分，超出部分3积分/分钟" };
+  }
+  if (mode === "concat") {
+    return { amount: 5, title: "剧集智能拼接", rule: "内测阶段 5积分/条" };
   }
   return { amount: 3, title: "卡点混剪", rule: "3积分/条" };
 }
@@ -253,6 +263,11 @@ const MODE_COPY = {
     copy: "识别音乐节拍并自动匹配画面切点，适合快速生成节奏型混剪。",
     tags: ["节拍分析", "自动卡点", "可选去重", "多素材混剪"],
   },
+  concat: {
+    title: "剧集智能拼接",
+    copy: "按上传顺序拼接多集素材，识别并裁去慢动作、冻结画面和片尾特效等无效镜头。",
+    tags: ["顺序拼接", "片尾检测", "保留原声", "去重处理"],
+  },
 };
 
 const SUBTITLE_PREVIEW_SAMPLES = {
@@ -266,7 +281,7 @@ function currentMode() {
 }
 
 function selectedBgmSource() {
-  return document.querySelector('input[name="bgm_source_choice"]:checked')?.value || "library";
+  return document.querySelector('input[name="bgm_source_choice"]:checked')?.value || "none";
 }
 
 function updateLaunchSummary() {
@@ -275,7 +290,7 @@ function updateLaunchSummary() {
   const mode = currentMode();
   const modeCopy = MODE_COPY[mode] || MODE_COPY.plot;
   const files = orderedVideoFiles.length || form.videos?.files?.length || 0;
-  const modeIcons = { plot: "🎬", narration: "🎙️", beat: "🥁" };
+  const modeIcons = { plot: "🎬", narration: "🎙️", beat: "🥁", concat: "▤" };
   const source = selectedBgmSource();
   const bgmLabel = source === "none"
     ? "不使用"
@@ -306,7 +321,9 @@ function updateLaunchSummary() {
 
   $("#launch-card").dataset.mode = mode;
   $("#launch-mode-title").textContent = modeCopy.title;
-  $("#launch-duration").textContent = `${Math.max(5, Number(form.target_duration?.value || 30))} 秒`;
+  $("#launch-duration").textContent = mode === "concat"
+    ? (totalDuration ? `约 ${formatDuration(totalDuration)}` : "按素材总时长")
+    : `${Math.max(5, Number(form.target_duration?.value || 30))} 秒`;
   $("#launch-orientation").textContent = form.orientation?.value === "landscape" ? "横屏 16:9" : "竖屏 9:16";
   $("#launch-bgm").textContent = bgmLabel;
   $("#launch-enhancements").textContent = enhancements.length ? enhancements.join("、") : "未开启";
@@ -554,6 +571,7 @@ function applyMode() {
   const mode = currentMode();
   const plot = mode === "plot";
   const narration = mode === "narration";
+  const concat = mode === "concat";
   const modeCopy = MODE_COPY[mode] || MODE_COPY.plot;
   $("#create-card").dataset.mode = mode;
   $("#mode-summary-title").textContent = modeCopy.title;
@@ -561,19 +579,40 @@ function applyMode() {
   $("#mode-summary-tags").innerHTML = modeCopy.tags.map((tag) => `<span>${tag}</span>`).join("");
   $("#bgm-label").textContent = plot ? "背景配乐（可选，不卡点）" : "背景音乐（卡点依据，可选）";
   $("#outro-row").style.display = "";
-  $("#asr-row").style.display = (plot || narration) ? "none" : "";
+  $("#asr-row").style.display = (plot || narration || concat) ? "none" : "";
   $("#narration-options").style.display = narration ? "grid" : "none";
+  $("#target-duration-field").style.display = concat ? "none" : "grid";
+  $("#dedupe-toggle").disabled = false;
+  $("#dedupe-toggle-label").textContent = "去重处理";
+  if (concat && !$("#dedupe-toggle").checked) {
+    $("#dedupe-toggle").checked = true;
+    $("#dedupe-params").style.display = "grid";
+  }
   if (narration) {
     $("#plot-hint").textContent = "短剧解说：优先读取画面字幕生成解说文案，再生成配音并按解说节奏剪辑。";
     $("#bgm-label").textContent = "背景配乐（可选，作为解说铺底）";
   } else if (plot) {
     $("#plot-hint").textContent = "剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。";
+  } else if (concat) {
+    $("#plot-hint").textContent = "拼接模式：按上传顺序保留完整剧情，仅裁去高置信度无效片尾，并自动开启去重设置。";
+    $("#bgm-label").textContent = "背景配乐（可选，作为原声铺底）";
   } else {
     $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
   }
   updateBillingPreview();
   updateSubtitlePreview();
   applyBgmRecommendation();
+  syncFeatureToggleRows();
+}
+
+function syncFeatureToggleRows() {
+  for (const input of document.querySelectorAll(".feature-toggle-row input[type=checkbox]")) {
+    input.closest(".feature-toggle-row")?.classList.toggle("is-enabled", input.checked);
+  }
+}
+
+for (const input of document.querySelectorAll(".feature-toggle-row input[type=checkbox]")) {
+  input.addEventListener("change", syncFeatureToggleRows);
 }
 
 for (const radio of document.querySelectorAll('input[name="mode"]')) {
@@ -585,6 +624,7 @@ $("#job-form").narration_subtitle_size?.addEventListener("change", updateSubtitl
 $("#job-form").generate_narration_subtitles?.addEventListener("change", updateLaunchSummary);
 $("#job-form").orientation?.addEventListener("change", () => {
   updateSubtitlePreview();
+  updateDedupeStageLayout();
   updateLaunchSummary();
 });
 $("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
@@ -637,6 +677,7 @@ function switchWorkspaceView(view = "create", targetId = "") {
     window.scrollTo({ top: 0, behavior: "smooth" });
     return;
   }
+  setRightRailView(targetId === "progress-card" ? "progress" : "overview");
   const target = targetId ? document.getElementById(targetId) : null;
   if (target && getComputedStyle(target).display !== "none") {
     target.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -729,6 +770,7 @@ function updateBgmSourcePanels() {
   const source = selectedBgmSource();
   $("#bgm-library-panel").style.display = source === "library" ? "grid" : "none";
   $("#bgm-upload-panel").style.display = source === "upload" ? "block" : "none";
+  $("#audio-settings-panel")?.classList.toggle("is-no-bgm", source === "none");
   const audio = $("#bgm-audio");
   audio.pause();
   if (source !== "library") audio.removeAttribute("src");
@@ -897,6 +939,7 @@ maskBox.addEventListener("pointerup", () => { drag = null; });
 $("#mask-toggle").addEventListener("change", (e) => {
   $("#mask-params").style.display = e.target.checked ? "grid" : "none";
   if (e.target.checked) loadMaskPreview();
+  syncFeatureToggleRows();
   updateLaunchSummary();
 });
 
@@ -909,6 +952,14 @@ const dedupeTextPreview = $("#dedupe-text-preview");
 let dedupeVideoURL = null;
 let dedupeOverlayURL = null;
 const dedupeTextState = { x: 50, y: 87 };
+
+function updateDedupeStageLayout() {
+  if (!dedupeStage) return;
+  const orientation = $("#job-form")?.orientation?.value || "portrait";
+  dedupeStage.dataset.orientation = orientation;
+  syncDedupeBoxToState();
+  syncDedupeTextPreview();
+}
 
 function syncDedupeBoxToState() {
   if (!dedupeBox) return;
@@ -988,6 +1039,7 @@ function loadDedupePreview() {
   const form = $("#job-form");
   const videoFile = getPrimaryVideoFile();
   const hasVideo = !!videoFile;
+  updateDedupeStageLayout();
   dedupeStage.style.display = hasVideo ? "block" : "none";
   $("#dedupe-nofile").style.display = hasVideo ? "none" : "block";
   if (hasVideo) {
@@ -1022,6 +1074,7 @@ function loadDedupePreview() {
 $("#dedupe-toggle").addEventListener("change", (e) => {
   $("#dedupe-params").style.display = e.target.checked ? "grid" : "none";
   if (e.target.checked) loadDedupePreview();
+  syncFeatureToggleRows();
   updateDedupeMeta();
   updateLaunchSummary();
 });
@@ -1184,7 +1237,6 @@ $("#job-form").addEventListener("submit", async (e) => {
 function watchJob(id) {
   if (evtSource) evtSource.close();
   switchWorkspaceView("create", "progress-card");
-  $("#progress-card").style.display = "";
   $("#job-id").textContent = id;
   $("#result-area").innerHTML = "";
   $("#job-summary").style.display = "none";
@@ -1242,7 +1294,10 @@ function renderJobSummary(job) {
   const mode = options.mode || "beat";
   const amount = billing.amount ? `${billing.amount}积分` : "未计费";
   const duration = job.duration_seconds ? formatDuration(job.duration_seconds) : "处理中";
-  const target = options.target_duration ? `${options.target_duration}秒` : "-";
+  const inputDuration = (job.media || []).reduce((sum, media) => sum + Number(media.duration || 0), 0);
+  const target = mode === "concat"
+    ? (inputDuration ? `约 ${formatDuration(inputDuration)}` : "按素材总时长")
+    : options.target_duration ? `${options.target_duration}秒` : "-";
   el.style.display = "grid";
   el.innerHTML = `
     <div><span>任务模式</span><strong>${escapeHtml(modeLabel(mode))}</strong></div>
@@ -1260,6 +1315,7 @@ function visibleStageNames(job) {
     plot: ["probe", "audio_prep", "subtitles", "plot_analysis", "script", "render"],
     narration: ["probe", "audio_prep", "subtitles", "plot_analysis", "narration_script", "tts", "script", "render"],
     beat: ["probe", "audio_prep", "highlights", "beats", ...(enableAsr ? ["subtitles"] : []), "script", "render"],
+    concat: ["probe", "tail_analysis", "script", "render"],
   };
   const names = [...(routes[mode] || routes.beat)];
   if (keepVocals) names.splice(2, 0, "separate");
@@ -1290,6 +1346,12 @@ function userStageGroups(job) {
       { title: "节奏分析", stages: ["highlights", "beats"], idle: "正在分析节奏和画面", running: "正在分析节奏和画面" },
       { title: "剪辑生成", stages: ["script"], idle: "正在匹配视频片段", running: "正在匹配视频片段" },
       { title: "视频合成", stages: ["render"], idle: "正在合成视频", running: "正在合成视频" },
+    ],
+    concat: [
+      { title: "素材分析", stages: ["probe"], idle: "正在读取剧集素材", running: "正在读取剧集素材" },
+      { title: "片尾检测", stages: ["tail_analysis", ...(safetyAudit ? ["safety_audit"] : [])], idle: "正在检查每集结尾", running: "正在识别无效片尾" },
+      { title: "拼接方案", stages: ["script"], idle: "正在生成顺序拼接方案", running: "正在生成顺序拼接方案" },
+      { title: "视频合成", stages: ["render"], idle: "正在拼接并处理去重", running: "正在合成视频" },
     ],
   };
   const groups = defs[mode] || defs.beat;
@@ -1414,9 +1476,39 @@ function renderResult(job) {
       <strong>任务失败</strong>
       <p>${escapeHtml(job.user_error || "系统处理失败，请调整素材后重试。")}</p>
       <small>本次任务未完成，已冻结积分会自动退回。详细原因可在管理后台查看。</small>
+      <button type="button" class="draft-retry-btn" data-retry-job="${escapeHtml(job.id)}">使用原配置重新生成</button>
     </div>`;
   }
 }
+
+async function retryFailedJob(jobId, button) {
+  if (!confirm("将复用原任务的素材、顺序和全部配置重新生成，并按当前规则冻结积分。是否继续？")) return;
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = "正在恢复草稿...";
+  try {
+    const resp = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.detail || resp.statusText);
+    if (body.credits) {
+      currentCredits = body.credits;
+      updateCreditUI(currentCredits);
+      updateBillingPreview();
+    }
+    activeJobStatus = "queued";
+    watchJob(body.id);
+    refreshJobList();
+  } catch (err) {
+    alert("恢复草稿失败：" + err.message);
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+}
+
+$("#result-area").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-retry-job]");
+  if (button) retryFailedJob(button.dataset.retryJob, button);
+});
 
 async function refreshJobList() {
   const ul = $("#job-list");
@@ -1468,13 +1560,16 @@ function renderFilteredJobList() {
     const mode = job.options?.mode || job.mode || "beat";
     const billing = job.billing?.amount ? `${job.billing.amount} 积分` : "未计费";
     const duration = job.duration_seconds ? formatDuration(job.duration_seconds) : "-";
+    const action = job.status === "failed"
+      ? `<button type="button" class="record-retry" data-retry-job="${escapeHtml(job.id)}" title="复用素材和配置重新生成">恢复草稿</button>`
+      : `<button type="button" class="record-open" data-open-job="${escapeHtml(job.id)}" title="查看任务" aria-label="查看任务">→</button>`;
     return `<li class="record-row" data-job-id="${escapeHtml(job.id)}" tabindex="0">
       <div class="record-task"><strong class="mono">${escapeHtml(job.id)}</strong><small>点击查看任务详情</small></div>
       <span class="job-mode">${escapeHtml(modeLabel(mode))}</span>
       <time>${escapeHtml(job.created_at || "-")}</time>
       <span class="record-usage">${escapeHtml(billing)}<small>${duration}</small></span>
       <span class="badge ${statusClass(job.status)}">${statusText(job.status)}</span>
-      <button type="button" class="record-open" data-open-job="${escapeHtml(job.id)}" title="查看任务" aria-label="查看任务">→</button>
+      ${action}
     </li>`;
   }).join("");
 }
@@ -1483,6 +1578,14 @@ $("#records-search")?.addEventListener("input", renderFilteredJobList);
 $("#records-mode-filter")?.addEventListener("change", renderFilteredJobList);
 $("#records-status-filter")?.addEventListener("change", renderFilteredJobList);
 $("#records-refresh-btn")?.addEventListener("click", refreshJobList);
+$("#open-drafts-btn")?.addEventListener("click", () => {
+  recordsScope = "all";
+  for (const item of document.querySelectorAll("[data-records-scope]")) {
+    item.classList.toggle("active", item.dataset.recordsScope === "all");
+  }
+  if ($("#records-status-filter")) $("#records-status-filter").value = "failed";
+  switchWorkspaceView("records");
+});
 for (const tab of document.querySelectorAll("[data-records-scope]")) {
   tab.addEventListener("click", () => {
     recordsScope = tab.dataset.recordsScope;
@@ -1493,6 +1596,12 @@ for (const tab of document.querySelectorAll("[data-records-scope]")) {
   });
 }
 $("#job-list")?.addEventListener("click", (event) => {
+  const retryButton = event.target.closest("[data-retry-job]");
+  if (retryButton) {
+    event.stopPropagation();
+    retryFailedJob(retryButton.dataset.retryJob, retryButton);
+    return;
+  }
   const row = event.target.closest("[data-job-id]");
   if (row) watchJob(row.dataset.jobId);
 });
@@ -1510,6 +1619,7 @@ function modeLabel(mode) {
     plot: "高光剧情混剪",
     narration: "短剧解说",
     beat: "卡点混剪",
+    concat: "剧集智能拼接",
   }[mode] || "剪辑任务";
 }
 
@@ -1525,6 +1635,7 @@ function shortText(text, max = 60) {
 function stageName(name) {
   return {
     probe: "素材探测",
+    tail_analysis: "片尾检测",
     audio_prep: "音频准备",
     separate: "人声分离",
     highlights: "高光识别",

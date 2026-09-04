@@ -293,7 +293,14 @@ def _find_audio_url(value) -> str:
     return ""
 
 
-def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job: dict) -> dict:
+def _synthesize_zhuque_tts(
+    text: str,
+    language: str,
+    voice: str,
+    out: Path,
+    job: dict,
+    line_index: int | None = None,
+) -> dict:
     task_code = settings.zhuque.tts_task_code
     if not zhuque_client.configured(task_code):
         raise RuntimeError("缺少朱雀 TTS 配置: ZHUQUE_TTS_TASK_CODE / ZHUQUE_BASE_URL / ZHUQUE_STREAM_ID")
@@ -308,6 +315,22 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
         "English_CalmWoman": "女",
         "English_Trustworth_Man": "男",
     }.get(voice_id, "")
+    accepted_task = {}
+
+    def record_accepted_task(task_no: str, client_request_id: str) -> None:
+        accepted_task.update({"task_no": task_no, "client_request_id": client_request_id})
+        tasks = job.setdefault("external_tasks", {}).setdefault("zhuque_tts", [])
+        record = {
+            "task_no": task_no,
+            "client_request_id": client_request_id,
+            "line_index": line_index,
+            "status": "submitted",
+            "submitted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        }
+        if not any(item.get("task_no") == task_no for item in tasks):
+            tasks.append(record)
+        jobstore.save(job)
+
     result = zhuque_client.call_audio_task(
         task_code,
         text,
@@ -320,7 +343,15 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
         pitch_rate=0,
         output_audio_format="wav",
         extra_json={"funcut_language": language, "funcut_voice_preset": voice_name},
+        on_task_accepted=record_accepted_task,
     )
+    if accepted_task:
+        for item in job.get("external_tasks", {}).get("zhuque_tts", []):
+            if item.get("task_no") == accepted_task["task_no"]:
+                item["status"] = "completed"
+                item["completed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                break
+        jobstore.save(job)
     audio_url = _find_audio_url(result)
     if not audio_url:
         raise RuntimeError(f"Zhuque TTS 未返回音频 URL: {json.dumps(result, ensure_ascii=False)[:500]}")
@@ -367,9 +398,16 @@ def _synthesize_zhuque_tts(text: str, language: str, voice: str, out: Path, job:
     }
 
 
-def _synthesize(text: str, language: str, voice_id: str, out: Path, job: dict) -> dict:
+def _synthesize(
+    text: str,
+    language: str,
+    voice_id: str,
+    out: Path,
+    job: dict,
+    line_index: int | None = None,
+) -> dict:
     if settings.tts.provider.lower() == "zhuque":
-        return _synthesize_zhuque_tts(text, language, voice_id, out, job)
+        return _synthesize_zhuque_tts(text, language, voice_id, out, job, line_index)
     return _synthesize_aliyun_qwen(text, language, voice_id, out, job)
 
 
@@ -446,7 +484,7 @@ def run(job: dict, jdir: Path) -> None:
         job["stages"]["tts"]["message"] = f"生成对应语言配音 {i + 1}/{total}"
         job["stages"]["tts"]["progress"] = int(i / max(total, 1) * 100)
         jobstore.save(job)
-        meta = _synthesize(text, language, voice_id, out, job)
+        meta = _synthesize(text, language, voice_id, out, job, i)
         info = ffmpeg_util.probe(out)
         duration = round(float(info["duration"]), 3)
         if audio_files and actual_total + duration > hard_max:

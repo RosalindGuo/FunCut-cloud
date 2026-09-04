@@ -26,12 +26,15 @@ class ZhuqueSettings:
     stream_id: str = ""
     auth_id: str = "-1"
     timeout: int = 180
+    submit_timeout: int = 180
+    submit_retries: int = 1
     poll_interval: float = 2.0
     narration_task_code: str = ""
     highlight_task_code: str = ""
     tts_task_code: str = ""
     safety_task_code: str = ""
     asr_task_code: str = ""
+    tail_task_code: str = ""
     audio_process_enabled: bool = False
 
 
@@ -117,12 +120,15 @@ def _load() -> Settings:
             stream_id=str(env.get("ZHUQUE_STREAM_ID", zhuque.get("stream_id", ""))).strip(),
             auth_id=str(env.get("ZHUQUE_AUTH_ID", zhuque.get("auth_id", ZhuqueSettings.auth_id))).strip(),
             timeout=int(env.get("ZHUQUE_TIMEOUT", zhuque.get("timeout", ZhuqueSettings.timeout))),
+            submit_timeout=int(env.get("ZHUQUE_SUBMIT_TIMEOUT", zhuque.get("submit_timeout", ZhuqueSettings.submit_timeout))),
+            submit_retries=int(env.get("ZHUQUE_SUBMIT_RETRIES", zhuque.get("submit_retries", ZhuqueSettings.submit_retries))),
             poll_interval=float(env.get("ZHUQUE_POLL_INTERVAL", zhuque.get("poll_interval", ZhuqueSettings.poll_interval))),
             narration_task_code=str(env.get("ZHUQUE_NARRATION_TASK_CODE", zhuque.get("narration_task_code", ""))).strip(),
             highlight_task_code=str(env.get("ZHUQUE_HIGHLIGHT_TASK_CODE", zhuque.get("highlight_task_code", ""))).strip(),
             tts_task_code=str(env.get("ZHUQUE_TTS_TASK_CODE", zhuque.get("tts_task_code", ""))).strip(),
             safety_task_code=str(env.get("ZHUQUE_SAFETY_TASK_CODE", zhuque.get("safety_task_code", ""))).strip(),
             asr_task_code=str(env.get("ZHUQUE_ASR_TASK_CODE", zhuque.get("asr_task_code", ""))).strip(),
+            tail_task_code=str(env.get("ZHUQUE_TAIL_TASK_CODE", zhuque.get("tail_task_code", ""))).strip(),
             audio_process_enabled=str(env.get("ZHUQUE_AUDIO_PROCESS_ENABLED", zhuque.get("audio_process_enabled", ZhuqueSettings.audio_process_enabled))).lower() in {"1", "true", "yes", "on"},
         ),
         asr=ASRSettings(

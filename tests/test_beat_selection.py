@@ -79,11 +79,10 @@ class BeatSelectionTests(unittest.TestCase):
 
     def test_plot_tail_protection_not_removed(self):
         self.job["options"]["mode"] = "plot"
-        self.job["options"]["target_duration"] = 3.5
         segs = [{"src": "v0.mp4", "start": 5, "duration": 3}]
         with patch.object(script, "_plot_segments", return_value=segs):
             script.run(self.job, self.root)
-        self.assertAlmostEqual(segs[-1]["duration"], 3.2)
+        self.assertAlmostEqual(segs[-1]["duration"], 4.2)
 
     def test_no_visual_check_for_narration(self):
         self.job["options"]["mode"] = "narration"

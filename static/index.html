@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunCut 短剧二创AI剪辑工作台</title>
-  <link rel="stylesheet" href="/static/style.css?v=58">
+  <link rel="stylesheet" href="/static/style.css?v=74">
 </head>
 <body>
   <div class="app-shell">
@@ -99,6 +99,14 @@
                 <em>3积分/条</em>
               </span>
             </label>
+            <label class="mode-option mode-concat">
+              <input type="radio" name="mode" value="concat">
+              <span>
+                <i class="mode-icon">▤</i>
+                <strong>剧集智能拼接</strong>
+                <em>内测功能</em>
+              </span>
+            </label>
           </div>
           <p class="hint" id="plot-hint">剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。</p>
         </section>
@@ -121,8 +129,8 @@
           <div class="form-section-head">
             <span class="step-number">02</span>
             <div>
-              <div class="section-label">基础配置</div>
-              <p>上传原始视频并设置成片规格。</p>
+              <div class="section-label">素材与成片</div>
+              <p>上传素材，设置成片规格与配乐。</p>
             </div>
           </div>
           <label class="primary-media-upload">
@@ -139,7 +147,7 @@
             <ol id="video-order-list"></ol>
           </div>
           <div class="row output-spec-row">
-            <label>目标时长（秒）
+            <label id="target-duration-field">目标时长（秒）
               <input type="number" name="target_duration" value="30" min="5" max="600">
             </label>
             <label>成片画幅
@@ -156,12 +164,12 @@
                 <small>可使用系统曲库，也可上传自己的 BGM。</small>
               </div>
               <div class="bgm-source-tabs">
-                <label><input type="radio" name="bgm_source_choice" value="library" checked> 系统 BGM</label>
+                <label><input type="radio" name="bgm_source_choice" value="library"> 系统 BGM</label>
                 <label><input type="radio" name="bgm_source_choice" value="upload"> 自己上传</label>
                 <label><input type="radio" name="bgm_source_choice" value="none"> 不使用</label>
               </div>
             </div>
-            <div id="bgm-library-panel" class="bgm-library-panel">
+            <div id="bgm-library-panel" class="bgm-library-panel" style="display:none">
               <div class="bgm-control-grid">
                 <label>情绪分类
                   <select id="bgm-category"></select>
@@ -180,15 +188,21 @@
               <input type="file" name="bgm" accept="audio/*">
             </div>
           </div>
-          <div class="row audio-level-row">
-            <label>BGM 音量
-              <input type="range" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
-              <output id="bgm-volume-value">0.6</output>
-            </label>
-            <label>人声音量
-              <input type="range" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
-              <output id="voice-volume-value">1.0</output>
-            </label>
+          <div class="audio-settings-panel" id="audio-settings-panel">
+            <div class="audio-settings-head">
+              <strong>音频设置</strong>
+              <span>调整配乐与原声的音量比例</span>
+            </div>
+            <div class="row audio-level-row">
+              <label data-audio-control="bgm">BGM 音量
+                <input type="range" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
+                <output id="bgm-volume-value">0.6</output>
+              </label>
+              <label>人声音量
+                <input type="range" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
+                <output id="voice-volume-value">1.0</output>
+              </label>
+            </div>
           </div>
           <label class="outro-upload" id="outro-row">
             <input type="file" name="outro" accept="video/*">
@@ -197,14 +211,23 @@
           </label>
         </section>
 
-        <section class="form-section mode-panel" id="narration-options" style="display:none">
+        <section class="form-section creation-tools-section">
           <div class="form-section-head">
             <span class="step-number">03</span>
             <div>
-              <div class="section-label">短剧解说设置</div>
-              <p>设置解说语言、声音与字幕样式。</p>
+              <div class="section-label">创作与增强</div>
+              <p>按需开启处理能力，启用后再显示详细设置。</p>
             </div>
           </div>
+
+          <div class="mode-panel narration-settings-block" id="narration-options" style="display:none">
+            <div class="feature-block-head">
+              <div>
+                <strong>解说生成设置</strong>
+                <small>设置解说语言、声音与字幕样式</small>
+              </div>
+              <span class="mode-required-badge">当前模式必填</span>
+            </div>
           <div class="row">
             <label>字幕语言
               <select name="subtitle_language">
@@ -288,19 +311,22 @@
               </div>
             </div>
           </div>
-        </section>
+          </div>
 
-        <details class="form-section collapsible" open>
-          <summary>
-            <span><b class="summary-icon">＋</b> 增强处理</span>
-            <small>人声、剧情识别与字幕遮盖</small>
-          </summary>
-          <div class="advanced-body">
-            <div class="option-line">
-              <label class="check"><input type="checkbox" name="keep_vocals"> 保留人声对白（云端分离，较慢）</label>
-              <label class="check" id="asr-row"><input type="checkbox" name="enable_asr"> 剧情识别</label>
-              <label class="check"><input type="checkbox" name="mask_enabled" id="mask-toggle"> 遮盖原字幕</label>
-            </div>
+          <div class="feature-toggle-list">
+            <label class="feature-toggle-row">
+              <span><strong>保留人声对白</strong><small>云端分离原声与背景音乐，处理时间较长</small></span>
+              <input type="checkbox" name="keep_vocals">
+            </label>
+            <label class="feature-toggle-row" id="asr-row">
+              <span><strong>剧情识别</strong><small>识别字幕内容，用于理解原片剧情</small></span>
+              <input type="checkbox" name="enable_asr">
+            </label>
+            <div class="feature-toggle-item">
+              <label class="feature-toggle-row">
+                <span><strong>遮盖原字幕</strong><small>拖动预览框，遮盖素材中的原字幕区域</small></span>
+                <input type="checkbox" name="mask_enabled" id="mask-toggle">
+              </label>
             <div id="mask-params" style="display:none">
               <div id="mask-preview-wrap">
                 <p class="hint">在画面上拖动/缩放蓝框，罩住原字幕区域。预览取第一个视频，多视频共用同一遮罩。</p>
@@ -322,16 +348,13 @@
                 <label>高% <input type="number" name="mask_h" value="14" min="0.5" max="100" step="0.1"></label>
               </div>
             </div>
-          </div>
-        </details>
+            </div>
 
-        <details class="form-section collapsible dedupe-section" open>
-          <summary>
-            <span><b class="summary-icon">＋</b> 去重处理</span>
-            <small>画面扰动、素材和文本叠加</small>
-          </summary>
-          <div class="advanced-body">
-            <label class="check strong-check"><input type="checkbox" name="dedupe_enabled" id="dedupe-toggle"> 开启去重处理</label>
+            <div class="feature-toggle-item dedupe-feature-item">
+              <label class="feature-toggle-row">
+                <span><strong id="dedupe-toggle-label">去重处理</strong><small>画面扰动、素材叠加和文本叠加</small></span>
+                <input type="checkbox" name="dedupe_enabled" id="dedupe-toggle">
+              </label>
             <div id="dedupe-params" style="display:none">
               <div class="dedupe-grid">
                 <div class="sub-panel">
@@ -424,11 +447,13 @@
                 </div>
               </div>
             </div>
+            </div>
           </div>
-        </details>
+        </section>
 
         <section class="form-section safety-audit-card" id="safety-audit-card">
           <div class="safety-audit-card-head">
+            <span class="step-number">04</span>
             <div>
               <span class="section-kicker">发布安全</span>
               <h3>敏感内容检测</h3>
@@ -489,6 +514,10 @@
         <div class="launch-actions">
           <button type="submit" form="job-form" id="submit-btn" disabled>开始生成</button>
           <p class="launch-note">提交后可在右侧查看实时处理进度。</p>
+          <div class="launch-draft-note">
+            <span>任务失败会自动保留素材和配置</span>
+            <button type="button" id="open-drafts-btn">查看失败草稿</button>
+          </div>
         </div>
       </section>
 
@@ -531,6 +560,7 @@
             <option value="plot">高光剧情混剪</option>
             <option value="narration">短剧解说</option>
             <option value="beat">卡点混剪</option>
+            <option value="concat">剧集智能拼接</option>
           </select>
         </label>
         <label>任务状态
@@ -617,6 +647,6 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=58"></script>
+    <script src="/static/app.js?v=65"></script>
 </body>
 </html>

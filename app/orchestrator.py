@@ -12,7 +12,7 @@ from . import credits, jobstore
 from .config import settings
 from .stages import (audio_prep, beats, highlights, narration_script,
                      plot_analysis, probe, render, script, separate,
-                     safety_audit, subtitles, tts)
+                     safety_audit, subtitles, tail_analysis, tts)
 
 logger = logging.getLogger("clipflow")
 
@@ -21,6 +21,7 @@ _started = False
 
 _STAGE_FUNCS = {
     "probe": probe.run,
+    "tail_analysis": tail_analysis.run,
     "audio_prep": audio_prep.run,
     "separate": separate.run,
     "highlights": highlights.run,
@@ -86,6 +87,15 @@ def _run_job(job_id: str) -> None:
     mode = job["options"].get("mode", "beat")
     for stage_name in jobstore.STAGE_ORDER:
         func = _STAGE_FUNCS[stage_name]
+        if stage_name == "tail_analysis" and mode != "concat":
+            jobstore.set_stage(job, stage_name, "skipped", "仅剧集智能拼接模式使用")
+            continue
+        if mode == "concat" and stage_name in (
+            "audio_prep", "separate", "highlights", "beats", "subtitles",
+            "plot_analysis", "narration_script", "tts",
+        ):
+            jobstore.set_stage(job, stage_name, "skipped", "剧集智能拼接模式不需要")
+            continue
         if mode in ("plot", "narration") and stage_name in ("highlights", "beats"):
             jobstore.set_stage(job, stage_name, "skipped", "剧情/解说模式不需要")
             continue

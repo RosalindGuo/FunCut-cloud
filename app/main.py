@@ -23,7 +23,7 @@ ALLOWED_VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".ts"}
 ALLOWED_AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 ALLOWED_IMAGE = {".png", ".jpg", ".jpeg", ".webp"}
 TERMINAL = {"done", "failed"}
-MAX_VIDEO_FILES = 10
+MAX_VIDEO_FILES = 30
 MAX_SINGLE_UPLOAD_MB = 900
 MAX_TOTAL_UPLOAD_MB = 2200
 
@@ -254,7 +254,7 @@ async def create_job(
             raise HTTPException(400, f"单个视频超过 {MAX_SINGLE_UPLOAD_MB}MB，请压缩后再上传: {too_large[0]}")
         if sum(known_sizes) > MAX_TOTAL_UPLOAD_MB:
             raise HTTPException(400, f"单次上传总大小超过 {MAX_TOTAL_UPLOAD_MB}MB，请减少素材数量后重试")
-    mode = mode if mode in ("beat", "plot", "narration") else "beat"
+    mode = mode if mode in ("beat", "plot", "narration", "concat") else "beat"
     if mode in ("plot", "narration"):
         if not _asr_ready():
             raise HTTPException(400, "剧情混剪需要配置字幕识别服务")
@@ -460,6 +460,45 @@ def get_job(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)
         raise HTTPException(404, "任务不存在")
     auth.require_job_access(job_id, user)
     return job
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_failed_job(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
+    source = jobstore.load(job_id)
+    if source is None:
+        raise HTTPException(404, "任务不存在")
+    auth.require_job_access(job_id, user)
+    if source.get("status") != "failed":
+        raise HTTPException(400, "只有失败任务可以从草稿重新生成")
+
+    try:
+        job = jobstore.clone_failed_job(source)
+    except FileNotFoundError as exc:
+        raise HTTPException(410, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    billing = credits.pricing_preview(job["options"])
+    try:
+        credits.reserve_for_job(user.id, job["id"], billing)
+    except Exception:
+        shutil.rmtree(jobstore.job_dir(job["id"]), ignore_errors=True)
+        raise
+    auth.bind_job(job["id"], user.id)
+    job["billing"] = {
+        "amount": billing["amount"],
+        "label": billing["label"],
+        "rule": billing["rule"],
+        "status": "reserved",
+    }
+    jobstore.save(job)
+    orchestrator.submit(job["id"])
+    return {
+        "id": job["id"],
+        "draft_source_job_id": job_id,
+        "billing": job["billing"],
+        "credits": credits.account_payload(user),
+    }
 
 
 @app.get("/api/jobs/{job_id}/events")

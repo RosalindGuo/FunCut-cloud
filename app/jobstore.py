@@ -8,6 +8,8 @@
     output/       final.mp4
 """
 import json
+import os
+import shutil
 import threading
 import time
 import uuid
@@ -17,12 +19,13 @@ from .config import settings
 
 _lock = threading.Lock()
 
-STAGE_ORDER = ["probe", "audio_prep", "separate", "highlights", "beats",
+STAGE_ORDER = ["probe", "tail_analysis", "audio_prep", "separate", "highlights", "beats",
                "subtitles", "safety_audit", "plot_analysis", "narration_script", "tts",
                "script", "render"]
 
 STAGE_LABELS = {
     "probe": "素材探测",
+    "tail_analysis": "片尾检测",
     "audio_prep": "音频提取",
     "separate": "人声分离",
     "highlights": "高光识别",
@@ -91,6 +94,45 @@ def create_job(options: dict) -> dict:
     }
     save(job)
     return job
+
+
+def clone_failed_job(source: dict) -> dict:
+    """Create a clean retry job while reusing the failed job's uploaded inputs."""
+    if source.get("status") != "failed":
+        raise ValueError("只有失败任务可以从草稿重新生成")
+
+    source_id = str(source.get("id") or "").strip()
+    source_dir = job_dir(source_id)
+    source_input = source_dir / "input"
+    if not source_id or not source_input.is_dir():
+        raise FileNotFoundError("原任务素材已被清理，请重新上传")
+
+    input_files = [path for path in source_input.rglob("*") if path.is_file()]
+    if not input_files:
+        raise FileNotFoundError("原任务素材已被清理，请重新上传")
+
+    cloned = create_job(dict(source.get("options") or {}))
+    cloned_dir = job_dir(cloned["id"])
+    try:
+        for source_file in input_files:
+            relative = source_file.relative_to(source_input)
+            target = cloned_dir / "input" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(source_file, target)
+            except OSError:
+                shutil.copy2(source_file, target)
+
+        cloned["inputs"] = json.loads(json.dumps(source.get("inputs") or {}))
+        bgm_source = (source.get("artifacts") or {}).get("bgm_source")
+        if bgm_source:
+            cloned["artifacts"]["bgm_source"] = json.loads(json.dumps(bgm_source))
+        cloned["draft_source_job_id"] = source_id
+        save(cloned)
+        return cloned
+    except Exception:
+        shutil.rmtree(cloned_dir, ignore_errors=True)
+        raise
 
 
 def save(job: dict) -> None:

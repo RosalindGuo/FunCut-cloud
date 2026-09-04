@@ -521,6 +521,31 @@ def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, 
 
 def run(job: dict, jdir: Path) -> None:
     opts = job["options"]
+    if opts.get("mode") == "concat":
+        analysis = json.loads((jdir / job["artifacts"]["tail_analysis"]).read_text(encoding="utf-8"))
+        decisions = {int(item["video"]): item for item in analysis.get("items") or []}
+        segments = []
+        for video_index, media in enumerate(job.get("media") or []):
+            duration = float(media.get("duration") or 0)
+            decision = decisions.get(video_index) or {}
+            end = min(duration, max(0.0, float(decision.get("cut_at") or duration)))
+            if end < 0.5:
+                continue
+            segments.append({
+                "src": media["path"],
+                "start": 0.0,
+                "duration": round(end, 3),
+                "ost": 1,
+                "narration_text": None,
+                "reason": decision.get("reason") or "保留整集",
+            })
+        if not segments:
+            raise RuntimeError("片尾检测后没有可用于拼接的素材")
+        removed = sum(1 for item in decisions.values() if item.get("trimmed"))
+        job["stages"]["script"]["message"] = f"按上传顺序拼接，裁去 {removed} 个无效片尾"
+        _append_outro(job, segments)
+        _finalize(job, jdir, segments, mode="concat")
+        return
     if opts.get("mode") == "narration":
         segments, narration_audio, narration_subtitles = _narration_segments(job, jdir)
         _append_outro(job, segments)

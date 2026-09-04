@@ -108,6 +108,13 @@ def pricing_preview(options: dict) -> dict:
             "rule": "2分钟内5积分，超出部分3积分/分钟",
             "units": 1 + extra_minutes,
         }
+    if mode == "concat":
+        return {
+            "amount": 5,
+            "label": "剧集智能拼接",
+            "rule": "内测阶段 5 积分/条",
+            "units": 1,
+        }
     return {
         "amount": 3,
         "label": "卡点混剪",

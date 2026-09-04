@@ -1,6 +1,8 @@
 """Client for the company Zhuque AI gateway."""
+import logging
 import time
 import uuid
+from collections.abc import Callable
 
 import requests
 
@@ -12,10 +14,49 @@ from .llm_json import parse_json_object
 # desktop tool. Company gateway traffic must use the machine's direct network.
 HTTP = requests.Session()
 HTTP.trust_env = False
+logger = logging.getLogger("clipflow.zhuque")
 
 
 class ZhuqueConfigError(RuntimeError):
     pass
+
+
+def _submit_task(path: str, payload: dict, label: str):
+    """Submit once, retrying transient transport failures with the same request id."""
+    zq = settings.zhuque
+    client_request_id = str(payload.get("client_request_id") or "unknown")
+    attempts = max(1, int(zq.submit_retries) + 1)
+    submit_timeout = max(5, min(int(zq.submit_timeout), int(zq.timeout)))
+    started_at = time.monotonic()
+
+    for attempt in range(1, attempts + 1):
+        try:
+            response = HTTP.post(
+                f"{zq.base_url}{path}",
+                headers=_headers(),
+                json=payload,
+                timeout=(15, submit_timeout),
+            )
+            elapsed = time.monotonic() - started_at
+            logger.info(
+                "Zhuque %s submitted request_id=%s attempt=%s/%s status=%s elapsed=%.2fs",
+                label, client_request_id, attempt, attempts, response.status_code, elapsed,
+            )
+            return response
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            elapsed = time.monotonic() - started_at
+            logger.warning(
+                "Zhuque %s transport failure request_id=%s attempt=%s/%s elapsed=%.2fs: %s",
+                label, client_request_id, attempt, attempts, elapsed, exc,
+            )
+            if attempt >= attempts:
+                raise RuntimeError(
+                    f"Zhuque {label} submission timed out after {attempts} attempt(s); "
+                    f"client_request_id={client_request_id}; elapsed={elapsed:.1f}s"
+                ) from exc
+            time.sleep(min(2.0, float(zq.poll_interval)))
+
+    raise RuntimeError(f"Zhuque {label} submission failed; client_request_id={client_request_id}")
 
 
 def configured(task_code: str) -> bool:
@@ -89,12 +130,7 @@ def call_text_task(
     if max_tokens is not None:
         payload["max_tokens"] = int(max_tokens)
 
-    submit_resp = HTTP.post(
-        f"{zq.base_url}/ai/v1/toText",
-        headers=_headers(),
-        json=payload,
-        timeout=zq.timeout,
-    )
+    submit_resp = _submit_task("/ai/v1/toText", payload, "toText")
     if submit_resp.status_code >= 400:
         raise RuntimeError(f"Zhuque toText API {submit_resp.status_code}: {submit_resp.text[:500]}")
     submit_data = submit_resp.json() or {}
@@ -134,12 +170,7 @@ def call_raw_task(
     if audios:
         payload["audios"] = audios
 
-    submit_resp = HTTP.post(
-        f"{zq.base_url}/ai/v1/toText",
-        headers=_headers(),
-        json=payload,
-        timeout=zq.timeout,
-    )
+    submit_resp = _submit_task("/ai/v1/toText", payload, "toText")
     if submit_resp.status_code >= 400:
         raise RuntimeError(f"Zhuque toText API {submit_resp.status_code}: {submit_resp.text[:500]}")
     submit_data = submit_resp.json() or {}
@@ -170,6 +201,7 @@ def call_audio_task(
     pitch_rate: int = 0,
     output_audio_format: str = "mp3",
     extra_json: dict | None = None,
+    on_task_accepted: Callable[[str, str], None] | None = None,
 ) -> dict:
     """Generate speech through Zhuque's audio gateway."""
     _check_config(task_code)
@@ -196,12 +228,7 @@ def call_audio_task(
     if gender in {"男", "女"}:
         payload["gender"] = gender
 
-    submit_resp = HTTP.post(
-        f"{zq.base_url}/ai/v1/toAudio",
-        headers=_headers(),
-        json=payload,
-        timeout=zq.timeout,
-    )
+    submit_resp = _submit_task("/ai/v1/toAudio", payload, "toAudio")
     if submit_resp.status_code >= 400:
         raise RuntimeError(f"Zhuque toAudio API {submit_resp.status_code}: {submit_resp.text[:500]}")
 
@@ -219,7 +246,18 @@ def call_audio_task(
     task_no = str(data.get("task_no") or submit_data.get("task_no") or "").strip()
     if not task_no:
         raise RuntimeError(f"Zhuque toAudio did not return audio result or task_no: {submit_data}")
-    return _poll_raw_task(task_no)
+    logger.info(
+        "Zhuque toAudio accepted request_id=%s task_no=%s",
+        payload["client_request_id"], task_no,
+    )
+    if on_task_accepted is not None:
+        on_task_accepted(task_no, payload["client_request_id"])
+    result = _poll_raw_task(task_no)
+    if isinstance(result, dict):
+        result = dict(result)
+        result.setdefault("task_no", task_no)
+        result.setdefault("client_request_id", payload["client_request_id"])
+    return result
 
 
 def _poll_task(task_no: str) -> dict:
@@ -256,13 +294,29 @@ def _poll_raw_task(task_no: str, timeout: int | None = None) -> dict:
     effective_timeout = timeout if timeout is not None else zq.timeout
     deadline = time.time() + effective_timeout
     last_payload = {}
+    consecutive_transport_failures = 0
     while time.time() < deadline:
-        resp = HTTP.post(
-            f"{zq.base_url}/ai/v1/queryTask",
-            headers=_headers(include_gateway_auth=False),
-            json={"task_no": task_no},
-            timeout=min(30, effective_timeout),
-        )
+        remaining = max(1.0, deadline - time.time())
+        try:
+            resp = HTTP.post(
+                f"{zq.base_url}/ai/v1/queryTask",
+                headers={**_headers(include_gateway_auth=False), "Connection": "close"},
+                json={"task_no": task_no},
+                timeout=(10, min(20, remaining)),
+            )
+            consecutive_transport_failures = 0
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            consecutive_transport_failures += 1
+            logger.warning(
+                "Zhuque task query transport failure task_no=%s attempt=%s/3: %s",
+                task_no, consecutive_transport_failures, exc,
+            )
+            if consecutive_transport_failures >= 3:
+                raise RuntimeError(
+                    f"Zhuque task query connection failed after 3 attempts: {task_no}"
+                ) from exc
+            time.sleep(min(2.0 * consecutive_transport_failures, 5.0))
+            continue
         if resp.status_code >= 400:
             raise RuntimeError(f"Zhuque queryTask API {resp.status_code}: {resp.text[:500]}")
         payload = resp.json() or {}

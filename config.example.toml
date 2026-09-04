@@ -39,6 +39,8 @@ highlight_task_code = "P_Z1USJUrTO3t"
 tts_task_code = "P_0JUbWk1tunc"
 # 发布安全审核需绑定支持图片输入的朱雀多模态任务。
 safety_task_code = ""
+# 剧集智能拼接片尾语义识别任务，需使用支持图片输入的多模态模型。
+tail_task_code = ""
 audio_process_enabled = false
 
 [asr]

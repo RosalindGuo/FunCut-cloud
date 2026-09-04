@@ -376,7 +376,7 @@ def run(job: dict, jdir: Path) -> None:
     src_has_audio = {m["path"]: m["has_audio"] for m in job["media"]}
     if opts.get("keep_vocals") and src_vocals:
         audio_mode = "vocals"
-    elif script.get("mode") == "plot":
+    elif script.get("mode") in {"plot", "concat"}:
         audio_mode = "original"
     else:
         audio_mode = "none"
