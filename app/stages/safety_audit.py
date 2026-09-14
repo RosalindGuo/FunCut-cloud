@@ -4,9 +4,7 @@ import math
 import time
 from pathlib import Path
 
-import oss2
-
-from .. import ffmpeg_util, jobstore
+from .. import ffmpeg_util, jobstore, temp_media
 from ..config import settings
 from . import zhuque_client
 
@@ -67,39 +65,6 @@ Rules:
 - Keep intervals narrow around the detected content.
 - Return an empty items array when no material risk is visible.
 """
-
-
-def _aliyun_value(name: str, configured: str) -> str:
-    import os
-    value = (os.environ.get(name) or configured).strip()
-    if not value:
-        raise RuntimeError(f"发布安全审核缺少临时图片存储配置: {name}")
-    return value
-
-
-def _bucket() -> oss2.Bucket:
-    access_key_id = _aliyun_value("ALIYUN_ACCESS_KEY_ID", settings.aliyun_ims.access_key_id)
-    access_key_secret = _aliyun_value("ALIYUN_ACCESS_KEY_SECRET", settings.aliyun_ims.access_key_secret)
-    bucket_name = _aliyun_value("ALIYUN_OSS_BUCKET", settings.aliyun_ims.oss_bucket)
-    region = _aliyun_value("ALIYUN_REGION", settings.aliyun_ims.region)
-    auth = oss2.Auth(access_key_id, access_key_secret)
-    session = oss2.Session()
-    session.session.trust_env = False
-    return oss2.Bucket(
-        auth,
-        f"https://oss-{region}.aliyuncs.com",
-        bucket_name,
-        session=session,
-    )
-
-
-def _cleanup(bucket: oss2.Bucket, keys: list[str]) -> None:
-    if not keys:
-        return
-    try:
-        bucket.batch_delete_objects(keys)
-    except Exception:
-        pass
 
 
 def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict], float]:
@@ -200,16 +165,9 @@ def run(job: dict, jdir: Path) -> None:
     if not zhuque_client.configured(task_code):
         raise RuntimeError("发布安全审核尚未配置朱雀多模态审核任务，请联系管理员")
     sheets, manifest, sample_interval = _make_contact_sheets(job, jdir)
-    bucket = _bucket()
-    keys: list[str] = []
-    urls: list[str] = []
-    prefix = f"funcut-safety/{job['id']}/{int(time.time())}"
-    try:
-        for index, sheet in enumerate(sheets):
-            key = f"{prefix}/sheet-{index:03d}.jpg"
-            bucket.put_object_from_file(key, str(sheet))
-            keys.append(key)
-            urls.append(bucket.sign_url("GET", key, settings.zhuque.timeout + 600))
+    with temp_media.published_urls(
+        sheets, f"safety/{job['id']}", settings.zhuque.timeout + 600
+    ) as urls:
         combined = {"summary": "", "items": []}
         request_count = 0
         for batch_start in range(0, len(urls), MAX_IMAGES_PER_REQUEST):
@@ -237,8 +195,6 @@ def run(job: dict, jdir: Path) -> None:
             combined["items"].extend(result.get("items") or [])
         audit = _normalize(combined, job)
         audit["sample_interval_seconds"] = sample_interval
-    finally:
-        _cleanup(bucket, keys)
     out = jdir / "work" / "safety_audit.json"
     out.write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
     job["artifacts"]["safety_audit"] = "work/safety_audit.json"

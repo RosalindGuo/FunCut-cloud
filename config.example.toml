@@ -69,3 +69,11 @@ access_key_id = ""
 access_key_secret = ""
 oss_bucket = ""
 region = "cn-beijing"
+
+[temp_media]
+# 朱雀读取本地音视频/图片时使用的临时 URL。公网部署设为 server，桌面版可保留 oss。
+provider = "oss" # oss / server
+public_base_url = ""
+# server 模式必须通过 TEMP_MEDIA_SIGNING_SECRET 配置至少 32 位随机密钥，禁止提交到 Git。
+signing_secret = ""
+url_ttl = 1800

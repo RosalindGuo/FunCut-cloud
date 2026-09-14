@@ -45,3 +45,9 @@ access_key_id = ""
 access_key_secret = ""
 oss_bucket = ""
 region = "cn-beijing"
+
+[temp_media]
+provider = "server"
+public_base_url = "http://8.136.41.163:3000"
+signing_secret = ""
+url_ttl = 1800

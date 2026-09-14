@@ -14,7 +14,7 @@ from alibabacloud_ice20201109.client import Client as IceClient
 from alibabacloud_ice20201109 import models as ice_models
 from alibabacloud_tea_openapi import models as openapi_models
 
-from .. import ffmpeg_util, jobstore
+from .. import ffmpeg_util, jobstore, temp_media
 from ..config import settings
 from . import zhuque_client
 
@@ -126,15 +126,11 @@ def _run_aliyun_music_demix(src_audio: Path, dst: Path, job_id: str, index: int)
 
 
 def _run_zhuque_audio_process(src_audio: Path, dst: Path, job_id: str, index: int) -> None:
-    bucket, _bucket_name, _region = _aliyun_bucket()
     ts = int(time.time())
-    prefix = f"clipflow-zhuque-audio/{job_id}/{index}-{ts}"
-    input_key = f"{prefix}/input{src_audio.suffix.lower()}"
-    try:
-        bucket.put_object_from_file(input_key, str(src_audio))
-        signed_url = bucket.sign_url("GET", input_key, settings.zhuque.timeout + 600)
+    lifetime = settings.zhuque.timeout + 600
+    with temp_media.published_urls([src_audio], f"audio/{job_id}/{index}", lifetime) as urls:
         result_urls = zhuque_client.process_audio(
-            signed_url,
+            urls[0],
             client_request_id=f"funcut-audio-{job_id}-{index}-{ts}",
             audio_type=1,
             container="wav",
@@ -149,8 +145,6 @@ def _run_zhuque_audio_process(src_audio: Path, dst: Path, job_id: str, index: in
                         fh.write(chunk)
         if not dst.exists() or dst.stat().st_size <= 0:
             raise RuntimeError("Zhuque audio result is empty")
-    finally:
-        _cleanup_oss_prefix(bucket, f"{prefix}/")
 
 
 def _use_zhuque_audio_process() -> bool:

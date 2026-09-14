@@ -64,6 +64,14 @@ class AliyunIMSSettings:
 
 
 @dataclass
+class TempMediaSettings:
+    provider: str = "oss"
+    public_base_url: str = ""
+    signing_secret: str = ""
+    url_ttl: int = 1800
+
+
+@dataclass
 class Settings:
     ffmpeg_path: str = ""
     dashscope_api_key: str = ""
@@ -74,6 +82,7 @@ class Settings:
     asr: ASRSettings = field(default_factory=ASRSettings)
     tts: TTSSettings = field(default_factory=TTSSettings)
     aliyun_ims: AliyunIMSSettings = field(default_factory=AliyunIMSSettings)
+    temp_media: TempMediaSettings = field(default_factory=TempMediaSettings)
 
     @property
     def storage_root(self) -> Path:
@@ -98,6 +107,7 @@ def _load() -> Settings:
     asr = data.get("asr", {})
     tts = data.get("tts", {})
     aliyun_ims = data.get("aliyun_ims", {})
+    temp_media = data.get("temp_media", {})
     env = os.environ
     return Settings(
         ffmpeg_path=str(env.get("FFMPEG_PATH", app.get("ffmpeg_path", ""))).strip(),
@@ -149,6 +159,12 @@ def _load() -> Settings:
             access_key_secret=str(env.get("ALIYUN_ACCESS_KEY_SECRET", aliyun_ims.get("access_key_secret", ""))).strip(),
             oss_bucket=str(env.get("ALIYUN_OSS_BUCKET", aliyun_ims.get("oss_bucket", ""))).strip(),
             region=str(env.get("ALIYUN_REGION", aliyun_ims.get("region", AliyunIMSSettings.region))).strip(),
+        ),
+        temp_media=TempMediaSettings(
+            provider=str(env.get("TEMP_MEDIA_PROVIDER", temp_media.get("provider", TempMediaSettings.provider))).strip().lower(),
+            public_base_url=str(env.get("PUBLIC_BASE_URL", temp_media.get("public_base_url", ""))).strip().rstrip("/"),
+            signing_secret=str(env.get("TEMP_MEDIA_SIGNING_SECRET", temp_media.get("signing_secret", ""))).strip(),
+            url_ttl=int(env.get("TEMP_MEDIA_URL_TTL", temp_media.get("url_ttl", TempMediaSettings.url_ttl))),
         ),
     )
 

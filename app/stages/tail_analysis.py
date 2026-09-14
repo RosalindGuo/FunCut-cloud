@@ -5,9 +5,7 @@ import re
 import time
 from pathlib import Path
 
-import oss2
-
-from .. import ffmpeg_util, jobstore
+from .. import ffmpeg_util, jobstore, temp_media
 from ..config import settings
 from . import zhuque_client
 
@@ -90,19 +88,6 @@ def _contact_sheet(path: Path, out: Path, duration: float) -> tuple[float, list[
     return start, timestamps
 
 
-def _bucket() -> oss2.Bucket:
-    key_id = settings.aliyun_ims.access_key_id
-    key_secret = settings.aliyun_ims.access_key_secret
-    bucket_name = settings.aliyun_ims.oss_bucket
-    region = settings.aliyun_ims.region
-    if not all((key_id, key_secret, bucket_name, region)):
-        raise RuntimeError("片尾语义识别缺少 OSS 临时存储配置")
-    session = oss2.Session()
-    session.session.trust_env = False
-    return oss2.Bucket(oss2.Auth(key_id, key_secret), f"https://oss-{region}.aliyuncs.com",
-                       bucket_name, session=session)
-
-
 def _model_decision(job: dict, jdir: Path, video_index: int, media: dict) -> dict | None:
     task_code = settings.zhuque.tail_task_code
     if not zhuque_client.configured(task_code):
@@ -110,24 +95,17 @@ def _model_decision(job: dict, jdir: Path, video_index: int, media: dict) -> dic
     duration = float(media["duration"])
     sheet = jdir / "work" / f"tail_{video_index:03d}.jpg"
     start, timestamps = _contact_sheet(jdir / media["path"], sheet, duration)
-    bucket = _bucket()
-    key = f"funcut-tail/{job['id']}/{int(time.time())}-{video_index}.jpg"
-    try:
-        bucket.put_object_from_file(key, str(sheet))
-        url = bucket.sign_url("GET", key, settings.zhuque.timeout + 600)
+    with temp_media.published_urls(
+        [sheet], f"tail/{job['id']}/{video_index}", settings.zhuque.timeout + 600
+    ) as urls:
         prompt = TAIL_PROMPT.format(duration=round(duration, 3), window_start=round(start, 3),
                                     timestamps=json.dumps(timestamps))
         result = zhuque_client.call_text_task(
             task_code,
             {"duration": round(duration, 3), "window_start": round(start, 3),
              "timeline_manifest": json.dumps(timestamps)},
-            prompt=prompt, images=[url], thinking="disabled", temperature=0.1, max_tokens=500,
+            prompt=prompt, images=urls, thinking="disabled", temperature=0.1, max_tokens=500,
         )
-    finally:
-        try:
-            bucket.delete_object(key)
-        except Exception:
-            pass
     try:
         confidence = max(0.0, min(float(result.get("confidence") or 0), 1.0))
         cut_at = max(start, min(float(result.get("cut_at") or duration), duration))

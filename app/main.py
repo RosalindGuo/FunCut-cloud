@@ -12,7 +12,7 @@ from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Respons
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, bgm_library, credits, jobstore, orchestrator
+from . import auth, bgm_library, credits, jobstore, orchestrator, temp_media
 from .config import ROOT, settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -26,6 +26,17 @@ TERMINAL = {"done", "failed"}
 MAX_VIDEO_FILES = 30
 MAX_SINGLE_UPLOAD_MB = 900
 MAX_TOTAL_UPLOAD_MB = 2200
+
+
+@app.get("/api/internal/media/{relative_path:path}", include_in_schema=False)
+def temporary_media(relative_path: str, expires: int, signature: str):
+    try:
+        path = temp_media.resolve_server_file(relative_path, expires, signature)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (FileNotFoundError, OSError):
+        raise HTTPException(status_code=404, detail="临时媒体文件不存在")
+    return FileResponse(path)
 
 
 def _asr_ready() -> bool:

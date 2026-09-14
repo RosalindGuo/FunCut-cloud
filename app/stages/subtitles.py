@@ -6,12 +6,11 @@ https://help.aliyun.com/zh/model-studio/
 注意:混剪后时间轴已变,SRT 仅作为源视频的字幕产物提供下载,不烧录进成品。
 """
 import time
-import uuid
 from pathlib import Path
 
 import requests
 
-from .. import ffmpeg_util
+from .. import ffmpeg_util, temp_media
 from ..config import settings
 from . import zhuque_client
 
@@ -152,29 +151,16 @@ def _zhuque_result_to_srt(result: dict) -> str:
 
 
 def _transcribe_zhuque(local_audio: Path) -> str:
-    # Zhuque file transcription requires a reachable URL. Reuse the configured
-    # temporary OSS bucket and remove the object after the asynchronous task ends.
-    from .safety_audit import _bucket
-
-    bucket = _bucket()
-    key = f"clipflow-asr/{uuid.uuid4().hex}/{local_audio.name}"
-    try:
-        bucket.put_object_from_file(key, str(local_audio))
-        lifetime = max(settings.asr.timeout, settings.zhuque.timeout) + 600
-        audio_url = bucket.sign_url("GET", key, lifetime)
+    lifetime = max(settings.asr.timeout, settings.zhuque.timeout) + 600
+    with temp_media.published_urls([local_audio], "asr", lifetime) as urls:
         result = zhuque_client.call_raw_task(
             settings.zhuque.asr_task_code,
             {},
             prompt="Transcribe the supplied audio faithfully in its original language.",
-            audios=[audio_url],
+            audios=urls,
             poll_timeout=settings.asr.timeout,
         )
         return _zhuque_result_to_srt(result)
-    finally:
-        try:
-            bucket.delete_object(key)
-        except Exception:
-            pass
 
 
 def _transcribe_funasr_server(local_audio: Path) -> str:
