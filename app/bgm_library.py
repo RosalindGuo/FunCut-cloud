@@ -35,25 +35,37 @@ def _safe_track_path(rel_path: str) -> Path:
 def list_tracks() -> dict[str, Any]:
     data = _read_manifest()
     tracks = []
+    seen_ids: set[str] = set()
+    valid_categories = {
+        str(category.get("id"))
+        for category in data.get("categories", [])
+        if isinstance(category, dict) and category.get("id")
+    }
     for item in data.get("tracks", []):
         if not isinstance(item, dict):
             continue
+        track_id = str(item.get("id") or "").strip()
         rel_path = str(item.get("file") or "").strip()
-        available = False
-        if rel_path:
-            try:
-                available = _safe_track_path(rel_path).is_file()
-            except ValueError:
-                available = False
+        category = str(item.get("category") or "").strip()
+        if not track_id or track_id in seen_ids or category not in valid_categories or not rel_path:
+            continue
+        try:
+            if not _safe_track_path(rel_path).is_file():
+                continue
+        except ValueError:
+            continue
+        seen_ids.add(track_id)
         track = dict(item)
-        track["available"] = available
-        if available:
-            track["audio_url"] = f"/api/bgm/{track.get('id')}/audio"
+        track["available"] = True
+        track["audio_url"] = f"/api/bgm/{track_id}/audio"
+        track["license_url"] = str(item.get("license_url") or data.get("license_url") or "")
+        track["rights_status"] = "license_recorded"
         tracks.append(track)
     return {
         "categories": data.get("categories", []),
         "tracks": tracks,
         "license_notes": data.get("license_notes", {}),
+        "last_verified": data.get("last_verified"),
     }
 
 

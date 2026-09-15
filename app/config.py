@@ -53,6 +53,7 @@ class TTSSettings:
     default_voice: str = "voice_expressive"
     aliyun_model: str = "qwen3-tts-flash"
     aliyun_voice: str = "Jennifer"
+    zhuque_model: str = "speech2.8-hd"
 
 
 @dataclass
@@ -153,6 +154,7 @@ def _load() -> Settings:
             default_voice=str(env.get("TTS_DEFAULT_VOICE", tts.get("default_voice", TTSSettings.default_voice))).strip(),
             aliyun_model=str(env.get("ALIYUN_TTS_MODEL", tts.get("aliyun_model", TTSSettings.aliyun_model))).strip(),
             aliyun_voice=str(env.get("ALIYUN_TTS_VOICE", tts.get("aliyun_voice", TTSSettings.aliyun_voice))).strip(),
+            zhuque_model=str(env.get("ZHUQUE_TTS_MODEL", tts.get("zhuque_model", TTSSettings.zhuque_model))).strip(),
         ),
         aliyun_ims=AliyunIMSSettings(
             access_key_id=str(env.get("ALIYUN_ACCESS_KEY_ID", aliyun_ims.get("access_key_id", ""))).strip(),

@@ -118,6 +118,36 @@ class ZhuqueSubmitRetryTests(unittest.TestCase):
         self.assertEqual(result["task_no"], "PGG_AUDIO_TEST")
         self.assertEqual(result["client_request_id"], accepted.call_args.args[1])
 
+    def test_qwen_audio_task_uses_resource_parameter_names(self):
+        response = Mock(
+            status_code=200,
+            json=Mock(return_value={
+                "status_code": 1,
+                "data": {"status": 2, "result": {"audios": ["https://audio.test/a.wav"]}},
+            }),
+        )
+        with patch.object(client, "_submit_task", return_value=response) as submit:
+            result = client.call_audio_task(
+                "P_QWEN",
+                "hello",
+                speed="1",
+                voice_id="longanlingxin",
+                vol="60",
+                pitch_rate=1,
+                parameter_schema="qwen_audio_3",
+            )
+
+        payload = submit.call_args.args[1]
+        self.assertEqual(result, {"audios": ["https://audio.test/a.wav"]})
+        self.assertEqual(payload["voice"], "longanlingxin")
+        self.assertEqual(payload["user_prompt"], "hello")
+        self.assertEqual(payload["variables"], {"user_prompt": "hello"})
+        self.assertEqual(payload["volume"], 60)
+        self.assertEqual(payload["pitch"], 1)
+        self.assertFalse(payload["word_timestamp_enabled"])
+        self.assertNotIn("voice_id", payload)
+        self.assertNotIn("vol", payload)
+
 
 if __name__ == "__main__":
     unittest.main()

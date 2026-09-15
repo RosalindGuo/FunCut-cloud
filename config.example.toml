@@ -55,6 +55,7 @@ timeout = 600
 # 阿里云百炼 Qwen TTS；api_key 通常与 dashscope_api_key 相同
 provider = "aliyun"
 # provider = "zhuque" 时会调用 [zhuque].tts_task_code
+zhuque_model = "speech2.8-hd" # 或 qwen-audio-3.0-tts-plus
 api_key = ""
 model = "eleven_multilingual_v2"
 default_voice = "voice_expressive"

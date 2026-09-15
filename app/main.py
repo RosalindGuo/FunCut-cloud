@@ -434,20 +434,21 @@ def list_jobs(user: auth.CurrentUser = Depends(auth.get_current_user)):
 def list_voices():
     voices = []
     for language in ("en-US", "es-ES", "ja-JP", "ko-KR", "fr-FR", "pt-PT", "ru-RU", "de-DE", "zh-CN"):
-        voices.extend([
-            {"id": "voice_expressive", "name": "通用剧情男声", "language": language, "provider": "zhuque"},
-            {"id": "voice_magnetic", "name": "悬疑磁性男声", "language": language, "provider": "zhuque"},
-            {"id": "voice_storyteller", "name": "沉浸剧情男声", "language": language, "provider": "zhuque"},
-            {"id": "voice_compelling_lady", "name": "清晰质感女声", "language": language, "provider": "zhuque"},
-            {"id": "voice_confident_woman", "name": "强势剧情女声", "language": language, "provider": "zhuque"},
-            {"id": "voice_graceful_lady", "name": "成熟优雅女声", "language": language, "provider": "zhuque"},
-        ])
+        if settings.tts.zhuque_model == "qwen-audio-3.0-tts-plus":
+            voices.extend([
+                {"id": "qwen_warm_female", "name": "温暖叙事女声", "language": language, "provider": "zhuque"},
+                {"id": "qwen_bright_male", "name": "明亮剧情男声", "language": language, "provider": "zhuque"},
+            ])
+        else:
+            voices.extend([
+                {"id": "voice_expressive", "name": "通用剧情男声", "language": language, "provider": "zhuque"},
+                {"id": "voice_magnetic", "name": "悬疑磁性男声", "language": language, "provider": "zhuque"},
+                {"id": "voice_storyteller", "name": "沉浸剧情男声", "language": language, "provider": "zhuque"},
+                {"id": "voice_compelling_lady", "name": "清晰质感女声", "language": language, "provider": "zhuque"},
+                {"id": "voice_confident_woman", "name": "强势剧情女声", "language": language, "provider": "zhuque"},
+                {"id": "voice_graceful_lady", "name": "成熟优雅女声", "language": language, "provider": "zhuque"},
+            ])
     return voices
-    # Legacy fallback below is intentionally unreachable and can be removed later.
-    return [
-        {"id": "english_female", "name": "女声", "language": "en-US", "provider": "internal"},
-        {"id": "english_male", "name": "男声", "language": "en-US", "provider": "internal"},
-    ]
 
 
 @app.get("/api/bgm")

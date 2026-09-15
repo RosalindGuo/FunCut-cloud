@@ -543,6 +543,8 @@ def run(job: dict, jdir: Path) -> None:
             raise RuntimeError("片尾检测后没有可用于拼接的素材")
         removed = sum(1 for item in decisions.values() if item.get("trimmed"))
         job["stages"]["script"]["message"] = f"按上传顺序拼接，裁去 {removed} 个无效片尾"
+        segments, safety_note = _apply_safety_filter(job, jdir, segments)
+        _add_script_notes(job, [safety_note])
         _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="concat")
         return

@@ -239,12 +239,8 @@ async function openCreditsPage() {
 }
 
 const NARRATION_VOICE_OPTIONS = [
-  ["voice_expressive", "通用剧情男声"],
-  ["voice_magnetic", "悬疑磁性男声"],
-  ["voice_storyteller", "沉浸剧情男声"],
-  ["voice_compelling_lady", "清晰质感女声"],
-  ["voice_confident_woman", "强势剧情女声"],
-  ["voice_graceful_lady", "成熟优雅女声"],
+  ["qwen_warm_female", "温暖叙事女声"],
+  ["qwen_bright_male", "明亮剧情男声"],
 ];
 
 const MODE_COPY = {
@@ -733,16 +729,44 @@ function applyBgmRecommendation() {
 function renderBgmTracks() {
   const category = $("#bgm-category")?.value || "";
   const select = $("#bgm-track");
+  const list = $("#bgm-track-list");
+  const count = $("#bgm-track-count");
   if (!select) return;
   const tracks = (bgmLibrary.tracks || []).filter((track) => track.category === category && track.available);
+  if (count) count.textContent = `${tracks.length} 首`;
   if (!tracks.length) {
     select.innerHTML = '<option value="">该分类暂无可用曲目</option>';
+    if (list) list.innerHTML = '<p class="bgm-empty">该分类暂无可用曲目</p>';
   } else {
     select.innerHTML = tracks
       .map((track) => `<option value="${escapeHtml(track.id)}">${escapeHtml(track.title)} · ${escapeHtml(track.source)}</option>`)
       .join("");
     select.value = tracks[0].id;
+    if (list) {
+      list.innerHTML = tracks.map((track, index) => `
+        <button type="button" class="bgm-track-card${index === 0 ? " is-selected" : ""}"
+          data-bgm-track="${escapeHtml(track.id)}" role="option" aria-selected="${index === 0 ? "true" : "false"}">
+          <span class="bgm-track-main"><strong>${escapeHtml(track.title)}</strong><small>${escapeHtml(track.artist || track.source)}</small></span>
+          <span class="bgm-track-meta"><em>${escapeHtml(track.usage || "短剧配乐")}</em><small>${escapeHtml(track.duration || "-")}</small></span>
+        </button>`).join("");
+    }
   }
+  updateBgmLicenseNote();
+  updateLaunchSummary();
+}
+
+function selectBgmTrack(trackId) {
+  const select = $("#bgm-track");
+  if (!select || ![...select.options].some((option) => option.value === trackId)) return;
+  select.value = trackId;
+  for (const card of document.querySelectorAll("[data-bgm-track]")) {
+    const selected = card.dataset.bgmTrack === trackId;
+    card.classList.toggle("is-selected", selected);
+    card.setAttribute("aria-selected", String(selected));
+  }
+  const audio = $("#bgm-audio");
+  audio?.pause();
+  audio?.removeAttribute("src");
   updateBgmLicenseNote();
   updateLaunchSummary();
 }
@@ -763,7 +787,12 @@ function updateBgmLicenseNote() {
     return;
   }
   btn.disabled = false;
-  note.textContent = `${track.source} · ${track.license}${track.attribution_required ? " · 需要署名" : " · 无需署名"}`;
+  const attribution = track.attribution_required ? "需要署名" : "无需署名";
+  const verified = bgmLibrary.last_verified ? ` · 核验于 ${escapeHtml(bgmLibrary.last_verified)}` : "";
+  const licenseLink = track.license_url
+    ? ` · <a href="${escapeHtml(track.license_url)}" target="_blank" rel="noopener noreferrer">查看授权</a>`
+    : "";
+  note.innerHTML = `${escapeHtml(track.source)} · ${escapeHtml(track.license)} · ${attribution}${verified}${licenseLink}<br><span>平台仍可能误触发 Content ID，请保留来源与授权记录。</span>`;
 }
 
 function updateBgmSourcePanels() {
@@ -781,6 +810,10 @@ for (const radio of document.querySelectorAll('input[name="bgm_source_choice"]')
   radio.addEventListener("change", updateBgmSourcePanels);
 }
 $("#bgm-category")?.addEventListener("change", renderBgmTracks);
+$("#bgm-track-list")?.addEventListener("click", (event) => {
+  const card = event.target.closest("[data-bgm-track]");
+  if (card) selectBgmTrack(card.dataset.bgmTrack);
+});
 $("#bgm-track")?.addEventListener("change", () => {
   updateBgmLicenseNote();
   updateLaunchSummary();

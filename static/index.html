@@ -174,15 +174,19 @@
                 <label>情绪分类
                   <select id="bgm-category"></select>
                 </label>
-                <label>曲目
-                  <select name="bgm_library_id" id="bgm-track"></select>
-                </label>
+                <div class="bgm-library-summary">
+                  <span>可用曲目</span>
+                  <strong id="bgm-track-count">0 首</strong>
+                  <small>点击曲目后可在下方试听</small>
+                </div>
               </div>
+              <select name="bgm_library_id" id="bgm-track" class="visually-hidden" aria-hidden="true" tabindex="-1"></select>
+              <div id="bgm-track-list" class="bgm-track-list" role="listbox" aria-label="系统 BGM 曲目"></div>
               <div class="bgm-preview-row">
                 <button type="button" id="bgm-preview-btn">试听</button>
                 <audio id="bgm-audio" controls preload="none"></audio>
               </div>
-              <p class="hint dim" id="bgm-license-note">第一版来源：Pixabay / Mixkit。正式使用前请保留下载页和授权记录。</p>
+              <p class="hint dim" id="bgm-license-note">正在读取曲目授权信息。</p>
             </div>
             <div id="bgm-upload-panel" style="display:none">
               <input type="file" name="bgm" accept="audio/*">
@@ -271,12 +275,8 @@
             </label>
             <label>声音包选择
               <select name="narrator_voice">
-                <option value="voice_expressive">通用剧情男声</option>
-                <option value="voice_magnetic">悬疑磁性男声</option>
-                <option value="voice_storyteller">沉浸剧情男声</option>
-                <option value="voice_compelling_lady">清晰质感女声</option>
-                <option value="voice_confident_woman">强势剧情女声</option>
-                <option value="voice_graceful_lady">成熟优雅女声</option>
+                <option value="qwen_warm_female">温暖叙事女声</option>
+                <option value="qwen_bright_male">明亮剧情男声</option>
               </select>
             </label>
             <label>解说字幕

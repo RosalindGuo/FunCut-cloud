@@ -132,12 +132,13 @@ def run(job: dict, jdir: Path) -> None:
         duration = float(media.get("duration") or 0)
         signal = _signal_decision(jdir / media["path"], duration)
         model = None
-        try:
-            model = _model_decision(job, jdir, index, media)
-            if model is not None:
-                model_requests += 1
-        except Exception as exc:
-            notes.append(f"第{index + 1}集语义识别不可用，已使用保守检测: {exc}")
+        if not signal.get("trimmed"):
+            try:
+                model = _model_decision(job, jdir, index, media)
+                if model is not None:
+                    model_requests += 1
+            except Exception as exc:
+                notes.append(f"第{index + 1}集语义识别不可用，已使用保守检测: {exc}")
         decision = signal if signal.get("trimmed") else (model or signal)
         decision.update({"video": index, "duration": round(duration, 3)})
         items.append(decision)

@@ -201,6 +201,7 @@ def call_audio_task(
     pitch_rate: int = 0,
     output_audio_format: str = "mp3",
     extra_json: dict | None = None,
+    parameter_schema: str = "legacy",
     on_task_accepted: Callable[[str, str], None] | None = None,
 ) -> dict:
     """Generate speech through Zhuque's audio gateway."""
@@ -216,17 +217,33 @@ def call_audio_task(
         "system": zq.system,
         "client_request_id": f"funcut-tts-{uuid.uuid4().hex}",
         "text": text,
-        "speed": str(speed),
-        "voice_id": voice_id,
-        "vol": str(vol),
-        "text_lang": text_lang,
-        "emo_vec": emo_vec,
-        "pitch_rate": int(pitch_rate),
-        "output_audio_format": output_audio_format,
         "extra_json": extra_json or {},
     }
-    if gender in {"男", "女"}:
-        payload["gender"] = gender
+    if parameter_schema == "qwen_audio_3":
+        payload.update({
+            # The current Zhuque Qwen task validates user_prompt even though
+            # the public toAudio document only lists text. Supply task-layer
+            # aliases with the same immutable synthesis text.
+            "user_prompt": text,
+            "variables": {"user_prompt": text},
+            "speed": float(speed),
+            "volume": int(float(vol)),
+            "pitch": int(pitch_rate),
+            "word_timestamp_enabled": False,
+            "voice": voice_id,
+        })
+    else:
+        payload.update({
+            "speed": str(speed),
+            "voice_id": voice_id,
+            "vol": str(vol),
+            "text_lang": text_lang,
+            "emo_vec": emo_vec,
+            "pitch_rate": int(pitch_rate),
+            "output_audio_format": output_audio_format,
+        })
+        if gender in {"男", "女"}:
+            payload["gender"] = gender
 
     submit_resp = _submit_task("/ai/v1/toAudio", payload, "toAudio")
     if submit_resp.status_code >= 400:

@@ -1,6 +1,15 @@
 ﻿# Runtime and local artifacts
 .venv/
 storage/
+*.log
+.analysis/
+.runtime-test-temp/
+.test-tmp/
+tests/.tmp/
+tests/.tmp_runtime/
+tests/tmp_runtime_fresh/
+runtime-test-temp/
+.uv-cache/
 __pycache__/
 *.pyc
 .pytest_cache/

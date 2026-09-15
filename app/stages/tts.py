@@ -1,6 +1,5 @@
 """Generate narration audio and concatenate a full narration track."""
 import json
-import textwrap
 import tempfile
 import time
 from pathlib import Path
@@ -106,6 +105,18 @@ ZHUQUE_VOICE_PRESETS = {
     "qwen_ryan": "English_magnetic_voiced_man",
     "qwen_katerina": "English_Graceful_Lady",
     "qwen_elias": "English_compelling_lady1",
+}
+
+QWEN_AUDIO_VOICE_PRESETS = {
+    "qwen_warm_female": "longanlingxin",
+    "qwen_bright_male": "longanlufeng",
+    # Keep old saved drafts usable after switching the local test task.
+    "voice_expressive": "longanlufeng",
+    "voice_magnetic": "longanlufeng",
+    "voice_storyteller": "longanlufeng",
+    "voice_compelling_lady": "longanlingxin",
+    "voice_confident_woman": "longanlingxin",
+    "voice_graceful_lady": "longanlingxin",
 }
 
 QWEN3_TTS_SUPPORTED = {"Chinese", "English", "German", "Portuguese", "Spanish", "Japanese", "Korean", "French", "Russian"}
@@ -306,7 +317,14 @@ def _synthesize_zhuque_tts(
         raise RuntimeError("缺少朱雀 TTS 配置: ZHUQUE_TTS_TASK_CODE / ZHUQUE_BASE_URL / ZHUQUE_STREAM_ID")
 
     voice_name = voice or settings.tts.default_voice
-    voice_id = ZHUQUE_VOICE_PRESETS.get(voice_name, "English_expressive_narrator")
+    model = settings.tts.zhuque_model or "speech2.8-hd"
+    is_qwen_audio = model == "qwen-audio-3.0-tts-plus"
+    if is_qwen_audio:
+        voice_id = QWEN_AUDIO_VOICE_PRESETS.get(voice_name, voice_name)
+        if voice_id not in {"longanlingxin", "longanlufeng"}:
+            voice_id = "longanlingxin"
+    else:
+        voice_id = ZHUQUE_VOICE_PRESETS.get(voice_name, "English_expressive_narrator")
     gender = {
         "English_magnetic_voiced_man": "男",
         "English_compelling_lady1": "女",
@@ -336,13 +354,14 @@ def _synthesize_zhuque_tts(
         text,
         speed="1.0",
         voice_id=voice_id,
-        vol="1.0",
+        vol="60" if is_qwen_audio else "1.0",
         text_lang=ZHUQUE_LANGUAGE_CODES.get(language, "en"),
         gender=gender,
         emo_vec="calm",
-        pitch_rate=0,
+        pitch_rate=1 if is_qwen_audio else 0,
         output_audio_format="wav",
         extra_json={"funcut_language": language, "funcut_voice_preset": voice_name},
+        parameter_schema="qwen_audio_3" if is_qwen_audio else "legacy",
         on_task_accepted=record_accepted_task,
     )
     if accepted_task:
@@ -386,7 +405,7 @@ def _synthesize_zhuque_tts(
 
     return {
         "provider": "zhuque",
-        "model": "speech2.8-hd",
+        "model": model,
         "task_code": task_code,
         "voice": voice_name,
         "voice_id": voice_id,
@@ -428,12 +447,6 @@ def _srt_time(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def _wrap_subtitle(text: str, language: str) -> str:
-    if language in {"ja-JP", "ko-KR", "zh-CN"}:
-        return "\n".join(textwrap.wrap(text, width=18, break_long_words=True))
-    return "\n".join(textwrap.wrap(text, width=42, break_long_words=True))
-
-
 def _write_srt(lines: list[dict], out: Path, language: str) -> None:
     blocks = []
     cursor = 0.0
@@ -441,8 +454,10 @@ def _write_srt(lines: list[dict], out: Path, language: str) -> None:
         duration = float(line.get("duration") or 0)
         start, end = cursor, cursor + duration
         text = str(line.get("text") or "").strip()
-        wrapped = _wrap_subtitle(text, language)
-        blocks.append(f"{i}\n{_srt_time(start)} --> {_srt_time(end)}\n{wrapped}\n")
+        # Keep exactly the text sent to TTS here. Visual wrapping and paging
+        # happen once in the renderer so line breaks can never alter words.
+        subtitle_text = " ".join(text.split())
+        blocks.append(f"{i}\n{_srt_time(start)} --> {_srt_time(end)}\n{subtitle_text}\n")
         line["subtitle_start"] = round(start, 3)
         line["subtitle_end"] = round(end, 3)
         cursor = end
@@ -524,7 +539,7 @@ def run(job: dict, jdir: Path) -> None:
         settings.tts.aliyun_model
     )
     plan["tts_config_provider"] = settings.tts.provider
-    plan["tts_config_model"] = "speech2.8-hd" if provider == "zhuque" else settings.tts.aliyun_model
+    plan["tts_config_model"] = settings.tts.zhuque_model if provider == "zhuque" else settings.tts.aliyun_model
     plan["tts_requests"] = len(tts_meta)
     plan["tts_characters"] = sum(int(item.get("characters") or 0) for item in tts_meta)
     plan["tts_meta"] = tts_meta

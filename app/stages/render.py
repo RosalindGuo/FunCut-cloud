@@ -151,7 +151,23 @@ def _caption_pages(text: str, max_chars: int, max_lines: int = 2) -> list[str]:
 
 
 def _caption_page_weights(pages: list[str]) -> list[float]:
-    weights = [max(1, len(re.sub(r"\s+", "", page))) for page in pages]
+    """Estimate spoken time without changing the caption text.
+
+    Latin-language speech tracks word count more closely than character count,
+    while CJK text is better approximated by visible characters. Add a small
+    punctuation allowance so a page ending at a natural pause remains visible.
+    """
+    weights = []
+    for page in pages:
+        compact = re.sub(r"\s+", "", page)
+        latin_words = re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*", page)
+        cjk_chars = re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", page)
+        spoken_units = len(latin_words) + len(cjk_chars)
+        if spoken_units == 0:
+            spoken_units = max(1, len(compact))
+        pause_units = len(re.findall(r"[,;:，；：]", page)) * 0.18
+        pause_units += len(re.findall(r"[.!?。！？]", page)) * 0.35
+        weights.append(max(1.0, spoken_units + pause_units))
     total = float(sum(weights)) or 1.0
     return [weight / total for weight in weights]
 
