@@ -497,6 +497,22 @@ def _clips_overlap(left: dict, right: dict) -> bool:
     return overlap_end - overlap_start > plot_quality.POLICY.overlap_tolerance_seconds
 
 
+def _timeline_candidate_plot(subtitle_timeline: str) -> dict:
+    """Build complete, scene-sized fallback clips from the supplied timeline."""
+    segments = []
+    for raw_line in _compress_timeline(subtitle_timeline).splitlines():
+        match = _PROMPT_LINE.match(raw_line.strip())
+        if not match:
+            continue
+        segments.append({
+            "video": int(match.group(1)),
+            "start": float(match.group(2)),
+            "end": float(match.group(3)),
+            "reason": "补充相邻完整对白场景",
+        })
+    return {"segments": segments}
+
+
 def _supplement_short_plot(
     plot: dict,
     candidates: list[dict],
@@ -515,6 +531,7 @@ def _supplement_short_plot(
     if not segments:
         return prepared, "", problems
     original_ending = dict(segments[-1])
+    ending_position = (int(original_ending["video"]), float(original_ending["start"]))
     hook = prepared.get("hook")
     occupied = [clip for clip in [hook, *segments] if isinstance(clip, dict)]
     minimum = plot_quality.POLICY.minimum_duration(target)
@@ -534,6 +551,10 @@ def _supplement_short_plot(
             except (KeyError, TypeError, ValueError, IndexError):
                 continue
             if _clip_duration(normalized) < plot_quality.POLICY.minimum_segment_seconds:
+                continue
+            # The selected ending is intentional. Supplemental context must sit
+            # before it so the final cliffhanger never jumps backward.
+            if (int(normalized["video"]), float(normalized["start"])) >= ending_position:
                 continue
             if any(_clips_overlap(normalized, selected) for selected in occupied):
                 continue
@@ -589,6 +610,15 @@ def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target
         if not problems and not quality_problems:
             status = "单次剧情分析完成" if attempt == 0 else "剧情分析经质量复核后完成"
             return plot, status + (f"；{note}" if note else "")
+        supplemented, supplement_note, supplement_problems = _supplement_short_plot(
+            plot,
+            [_timeline_candidate_plot(subtitle_timeline)],
+            job["media"],
+            target,
+        )
+        if supplement_note and not supplement_problems:
+            status = "单次剧情分析完成；" + supplement_note
+            return supplemented, status
         previous_plot = plot
         revision_issues = problems[:5] + quality_problems[:3]
     raise RuntimeError("剧情质量校验未通过: " + "; ".join((revision_issues or [])[:5]))

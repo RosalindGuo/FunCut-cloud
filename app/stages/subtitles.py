@@ -200,6 +200,7 @@ def _is_retryable_error(exc: Exception) -> bool:
         "timeout",
         "read operation timed out",
         "转写超时",
+        "zhuque task failed: status=3",
     )
     return any(marker in text for marker in retry_markers)
 

@@ -21,6 +21,18 @@ class ZhuqueConfigError(RuntimeError):
     pass
 
 
+def _raw_task_failure(payload: dict, *, task_no: str = "", client_request_id: str = "") -> RuntimeError:
+    data = payload.get("data") or {}
+    detail = data.get("msg") or data.get("message") or payload.get("msg") or "unknown"
+    resolved_task_no = str(task_no or data.get("task_no") or payload.get("task_no") or "-")
+    trace = str(data.get("request_id") or payload.get("request_id") or "-")
+    return RuntimeError(
+        "Zhuque task failed: status=3, "
+        f"msg={detail}, task_no={resolved_task_no}, "
+        f"client_request_id={client_request_id or '-'}, request_id={trace}"
+    )
+
+
 def _submit_task(path: str, payload: dict, label: str):
     """Submit once, retrying transient transport failures with the same request id."""
     zq = settings.zhuque
@@ -141,7 +153,7 @@ def call_text_task(
     if status == 2 and text:
         return parse_json_object(text)
     if status == 3:
-        raise RuntimeError(f"Zhuque task failed: {submit_data.get('msg') or data}")
+        raise _raw_task_failure(submit_data, client_request_id=client_request_id)
 
     task_no = str(data.get("task_no") or submit_data.get("task_no") or "").strip()
     if not task_no:
@@ -180,12 +192,12 @@ def call_raw_task(
     if status == 2:
         return result if isinstance(result, dict) else {"result": result}
     if status == 3:
-        raise RuntimeError(f"Zhuque task failed: {submit_data.get('msg') or data}")
+        raise _raw_task_failure(submit_data, client_request_id=client_request_id)
 
     task_no = str(data.get("task_no") or submit_data.get("task_no") or "").strip()
     if not task_no:
         raise RuntimeError(f"Zhuque toText did not return task_no: {submit_data}")
-    return _poll_raw_task(task_no, timeout=poll_timeout)
+    return _poll_raw_task(task_no, timeout=poll_timeout, client_request_id=client_request_id)
 
 
 def call_audio_task(
@@ -306,7 +318,11 @@ def _poll_task(task_no: str) -> dict:
     raise RuntimeError(f"Zhuque task timed out: {task_no}, last={last_payload}")
 
 
-def _poll_raw_task(task_no: str, timeout: int | None = None) -> dict:
+def _poll_raw_task(
+    task_no: str,
+    timeout: int | None = None,
+    client_request_id: str = "",
+) -> dict:
     zq = settings.zhuque
     effective_timeout = timeout if timeout is not None else zq.timeout
     deadline = time.time() + effective_timeout
@@ -344,7 +360,11 @@ def _poll_raw_task(task_no: str, timeout: int | None = None) -> dict:
             result = data.get("result") or {}
             return result if isinstance(result, dict) else {"result": result}
         if status == 3:
-            raise RuntimeError(f"Zhuque task failed: {payload.get('msg') or data}")
+            raise _raw_task_failure(
+                payload,
+                task_no=task_no,
+                client_request_id=client_request_id,
+            )
         time.sleep(max(0.5, zq.poll_interval))
     raise RuntimeError(f"Zhuque task timed out: {task_no}, last={last_payload}")
 

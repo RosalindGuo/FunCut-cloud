@@ -397,6 +397,81 @@ def _fit_protected_plot_duration(job: dict, segments: list[dict]) -> str:
     return plot_quality.fit_script_duration(target, segments)
 
 
+def _supplement_complete_dialogue_duration(job: dict, jdir: Path, segments: list[dict]) -> str:
+    """Recover alignment shortfall by expanding only to adjacent complete cues."""
+    target = float((job.get("options") or {}).get("target_duration") or DEFAULT_TARGET)
+    minimum = plot_quality.POLICY.minimum_duration(target)
+    maximum = plot_quality.POLICY.maximum_duration(target)
+
+    def total_duration() -> float:
+        return sum(float(seg.get("duration") or 0) for seg in segments if not seg.get("outro"))
+
+    if total_duration() >= minimum - 0.05:
+        return ""
+    cues_by_src = _subtitle_cues_by_src(job, jdir)
+    expanded = 0
+    while total_duration() < minimum - 0.05:
+        selected = [
+            (
+                str(seg.get("src") or ""),
+                float(seg.get("start") or 0),
+                float(seg.get("start") or 0) + float(seg.get("duration") or 0),
+                index,
+            )
+            for index, seg in enumerate(segments)
+            if not seg.get("outro")
+        ]
+        last_story_index = selected[-1][3] if selected else -1
+        choices = []
+        remaining_budget = maximum - total_duration()
+        for src, start, end, index in selected:
+            if str(segments[index].get("reason") or "").startswith("钩子:"):
+                continue
+            safe_start = float(segments[index].get("_safe_start", 0.0) or 0.0)
+            safe_end_value = segments[index].get("_safe_end")
+            safe_end = float(safe_end_value) if safe_end_value is not None else float("inf")
+            cues = cues_by_src.get(src) or []
+            previous = [cue for cue in cues if cue[1] <= start + 0.02]
+            following = [cue for cue in cues if cue[0] >= end - 0.02]
+            candidates = []
+            if previous:
+                cue = previous[-1]
+                if start - cue[1] <= PLOT_MERGE_GAP and cue[0] >= safe_start - 0.02:
+                    candidates.append((cue[0], end, "前置"))
+            # Keep the chosen final cliffhanger as the final spoken beat.
+            if following and index != last_story_index:
+                cue = following[0]
+                if cue[0] - end <= PLOT_MERGE_GAP and cue[1] <= safe_end + 0.02:
+                    candidates.append((start, cue[1], "后续"))
+            for new_start, new_end, direction in candidates:
+                added = (new_end - new_start) - (end - start)
+                if added <= 0.05 or added > remaining_budget + 0.05:
+                    continue
+                overlaps = any(
+                    other_src == src
+                    and other_index != index
+                    and max(new_start, other_start) < min(new_end, other_end) - 0.02
+                    for other_src, other_start, other_end, other_index in selected
+                )
+                if not overlaps:
+                    choices.append((added, index, new_start, new_end, direction))
+        if not choices:
+            break
+        _added, index, new_start, new_end, direction = min(
+            choices,
+            key=lambda item: (abs((minimum - total_duration()) - item[0]), item[0]),
+        )
+        segments[index]["start"] = round(new_start, 3)
+        segments[index]["duration"] = round(new_end - new_start, 3)
+        segments[index]["reason"] = (
+            str(segments[index].get("reason") or "") + f"（补充{direction}完整对白）"
+        )
+        expanded += 1
+    if not expanded:
+        return ""
+    return f"有效时长不足时已补充 {expanded} 处相邻完整对白"
+
+
 def _assert_plot_duration(job: dict, segments: list[dict]) -> None:
     target = float((job.get("options") or {}).get("target_duration") or DEFAULT_TARGET)
     plot_quality.assert_script_duration(target, segments)
@@ -561,8 +636,16 @@ def run(job: dict, jdir: Path) -> None:
         dialogue_note = _protect_dialogue_segments(job, jdir, segments)
         duration_note = _fit_protected_plot_duration(job, segments)
         ending_note = _extend_last_segment_tail(job, jdir, segments)
+        supplement_note = _supplement_complete_dialogue_duration(job, jdir, segments)
         final_duration_note = _fit_protected_plot_duration(job, segments)
-        _add_script_notes(job, [safety_note, dialogue_note, duration_note, ending_note, final_duration_note])
+        _add_script_notes(job, [
+            safety_note,
+            dialogue_note,
+            duration_note,
+            ending_note,
+            supplement_note,
+            final_duration_note,
+        ])
         _assert_plot_duration(job, segments)
         for segment in segments:
             segment.pop("_safe_start", None)

@@ -276,6 +276,44 @@ By the laws of the divine realm, she must die.
         segments = [{"duration": 57.0, "reason": "ending cliffhanger"}]
         script._assert_plot_duration(self.job, segments)
 
+    def test_short_aligned_script_expands_only_to_complete_adjacent_cues(self):
+        self.job["options"] = {"target_duration": 15}
+        segments = [
+            {"src": "uploads/video0.mp4", "start": 8.8, "duration": 7.88, "reason": "setup"},
+            {"src": "uploads/video0.mp4", "start": 40.0, "duration": 3.0, "reason": "ending cliffhanger"},
+        ]
+        note = script._supplement_complete_dialogue_duration(self.job, self.root, segments)
+        self.assertIn("完整对白", note)
+        self.assertGreaterEqual(sum(seg["duration"] for seg in segments), 13.5)
+        self.assertAlmostEqual(segments[-1]["start"] + segments[-1]["duration"], 43.0)
+
+    def test_single_pass_short_plot_uses_complete_timeline_fallback(self):
+        media = [{"duration": 140.0}]
+        timeline = "\n".join([
+            "[video 0 0.0-3.0] opening hook",
+            "[video 0 10.0-20.0] setup dialogue",
+            "[video 0 22.0-32.0] development dialogue",
+            "[video 0 35.0-45.0] conflict dialogue",
+            "[video 0 50.0-60.0] revelation dialogue",
+            "[video 0 100.0-120.0] ending threat",
+        ])
+        plot = {
+            "hook": {"video": 0, "start": 0.0, "end": 3.0, "reason": "opening hook"},
+            "segments": [
+                {"video": 0, "start": 10.0, "end": 20.0, "reason": "setup"},
+                {"video": 0, "start": 100.0, "end": 120.0, "reason": "ending cliffhanger"},
+            ],
+        }
+        fixed, note, problems = plot_analysis._supplement_short_plot(
+            plot,
+            [plot_analysis._timeline_candidate_plot(timeline)],
+            media,
+            60.0,
+        )
+        self.assertEqual(problems, [])
+        self.assertIn("完整场景", note)
+        self.assertEqual(fixed["segments"][-1]["start"], 100.0)
+
     def test_earlier_recap_conflict_does_not_become_closing_hook(self):
         plot = {
             "segments": [
