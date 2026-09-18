@@ -156,6 +156,14 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "解说安全画面不足" in message:
+        return "移除风险画面后，可用画面无法覆盖解说配音。系统已尝试重新选段，请增加相关剧情素材或缩短时长后重试，积分已退回。"
+    if "解说配音时长未达标" in message or "解说音画时长不一致" in message:
+        return "解说配音与目标时长未能匹配，请缩短目标时长或更换素材后重试，积分已退回。"
+    if "不重复镜头不足" in message or "卡点安全镜头时长不足" in message or "没有可用的高光片段" in message:
+        return "可用且不重复的镜头不足以填满目标时长，请增加不同画面的素材或缩短时长后重试，积分已退回。"
+    if "安全删减后没有可用于拼接" in message:
+        return "移除风险画面后，没有足够的完整片段可以拼接，请增加其他素材后重试，积分已退回。"
     if "安全筛选后无法组成完整剧情" in message:
         return "移除风险画面后，系统尝试重新选段仍未能组成要求时长的完整视频。请增加其他剧情素材或缩短目标时长后重试，积分已退回。"
     if "剧情有效时长不足" in message or "剪辑脚本有效时长不足" in message:

@@ -11,6 +11,14 @@ from ..config import settings
 from . import zhuque_client
 
 
+class NarrationLengthError(RuntimeError):
+    """A valid synthesis cannot fit the target at a natural playback speed."""
+
+    def __init__(self, message: str, duration_ratio: float = 1.0):
+        super().__init__(message)
+        self.duration_ratio = duration_ratio
+
+
 HTTP = requests.Session()
 HTTP.trust_env = False
 
@@ -465,6 +473,48 @@ def _write_srt(lines: list[dict], out: Path, language: str) -> None:
 
 
 def run(job: dict, jdir: Path) -> None:
+    from . import narration_script, script
+    for attempt in range(2):
+        try:
+            _run(job, jdir)
+            return
+        except (NarrationLengthError, script.NarrationFootageError) as exc:
+            if attempt:
+                if isinstance(exc, script.NarrationFootageError):
+                    raise RuntimeError("解说安全画面不足：自动重新选段后仍无法覆盖配音，请增加相关素材或缩短目标时长") from exc
+                raise RuntimeError("解说配音时长未达标：自动调整文案后仍未满足目标时长，请缩短时长或更换素材") from exc
+            job["stages"]["tts"]["message"] = "配音时长或安全画面不足，正在调整文案并重新配音"
+            jobstore.save(job)
+            spoken_target = None
+            if isinstance(exc, NarrationLengthError):
+                prior = json.loads((jdir / job["artifacts"]["narration_script"]).read_text(encoding="utf-8"))
+                units = sum(narration_script._spoken_units(str(line.get("text") or ""), prior.get("language", "en-US"))
+                            for line in prior.get("lines", []))
+                spoken_target = units * min(2.0, max(0.5, 1.0 / max(exc.duration_ratio, 0.01)))
+            narration_script.run(job, jdir, length_feedback=str(exc), spoken_units_target=spoken_target)
+
+
+def _fit_audio_duration(lines: list[dict], files: list[Path], target: float) -> str:
+    """Fit with modest tempo changes, preserving all spoken lines and endings."""
+    actual = sum(line["duration"] for line in lines)
+    rate = actual / target
+    if not 0.85 <= rate <= 1.15:
+        raise NarrationLengthError(
+            f"Actual synthesized audio is {actual:.2f}s for a {target:.2f}s target. "
+            f"Rewrite to approximately {target / max(actual, 0.01):.2f} times the previous spoken length; "
+            "keep the full ending and use shorter, natural sentences.", duration_ratio=rate,
+        )
+    if abs(actual - target) < 0.1:
+        return ""
+    for line, path in zip(lines, files):
+        adjusted = path.with_name(path.stem + "_fit" + path.suffix)
+        ffmpeg_util.run(["-i", str(path), "-af", f"atempo={rate:.8f}", str(adjusted)], desc="按目标时长调整解说语速")
+        adjusted.replace(path)
+        line["duration"] = round(float(ffmpeg_util.probe(path)["duration"]), 3)
+    return f"已微调解说语速（{rate:.2f}倍），保留全部解说内容"
+
+
+def _run(job: dict, jdir: Path) -> None:
     provider = settings.tts.provider.lower() or "aliyun"
     if provider == "zhuque":
         if not zhuque_client.configured(settings.zhuque.tts_task_code):
@@ -488,7 +538,6 @@ def run(job: dict, jdir: Path) -> None:
     total = len(lines)
     target = float(job["options"].get("target_duration") or 30)
     hard_max = target * 1.15
-    actual_total = 0.0
     tts_meta = []
     audio_suffix = ".wav" if provider == "zhuque" else ".mp3"
     for i, line in enumerate(lines):
@@ -502,12 +551,6 @@ def run(job: dict, jdir: Path) -> None:
         meta = _synthesize(text, language, voice_id, out, job, i)
         info = ffmpeg_util.probe(out)
         duration = round(float(info["duration"]), 3)
-        if audio_files and actual_total + duration > hard_max:
-            job["stages"]["tts"]["message"] = f"配音已按目标时长截断到 {actual_total:.1f}s"
-            break
-        if not audio_files and duration > hard_max:
-            duration = round(hard_max, 3)
-            job["stages"]["tts"]["message"] = f"首句配音超过上限,已按 {hard_max:.1f}s 裁切"
         line["audio"] = f"work/{out.name}"
         line["duration"] = duration
         line["tts_provider"] = meta.get("provider", provider)
@@ -515,13 +558,21 @@ def run(job: dict, jdir: Path) -> None:
         audio_files.append(out)
         kept_lines.append(line)
         tts_meta.append(meta)
-        actual_total += duration
+        # Count every successful synthesis, including attempts later rewritten.
+        usage_prefix = "zhuque_tts" if provider == "zhuque" else "aliyun_tts"
+        jobstore.add_usage(job, f"{usage_prefix}_requests", 1)
+        jobstore.add_usage(job, f"{usage_prefix}_characters", int(meta.get("characters") or 0))
+        jobstore.add_usage(job, f"{usage_prefix}_audio_seconds", duration)
 
     if not audio_files:
         raise RuntimeError("未生成任何对应语言配音音频")
+    tempo_note = _fit_audio_duration(kept_lines, audio_files, target)
     full = work / f"narration_full{audio_suffix}"
     _concat_audio(audio_files, full)
     full_info = ffmpeg_util.probe(full)
+    if not target * 0.9 <= float(full_info["duration"]) <= target * 1.15:
+        raise NarrationLengthError(f"Actual combined audio is {full_info['duration']:.2f}s for a {target:.2f}s target; revise the spoken length.",
+                                   duration_ratio=float(full_info["duration"]) / target)
     subtitle_file = work / "narration_subtitles.srt"
     _write_srt(kept_lines, subtitle_file, language)
     plan["lines"] = kept_lines
@@ -543,14 +594,12 @@ def run(job: dict, jdir: Path) -> None:
     plan["tts_requests"] = len(tts_meta)
     plan["tts_characters"] = sum(int(item.get("characters") or 0) for item in tts_meta)
     plan["tts_meta"] = tts_meta
-    usage_prefix = "zhuque_tts" if provider == "zhuque" else "aliyun_tts"
-    jobstore.add_usage(job, f"{usage_prefix}_requests", plan["tts_requests"])
-    jobstore.add_usage(job, f"{usage_prefix}_characters", plan["tts_characters"])
-    jobstore.add_usage(job, f"{usage_prefix}_audio_seconds", plan["audio_duration"])
     out_json = work / "narration_tts.json"
     out_json.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
     job["artifacts"]["tts"] = f"work/{out_json.name}"
     job["artifacts"]["narration_audio"] = f"work/{full.name}"
     job["artifacts"]["narration_subtitles"] = f"work/{subtitle_file.name}"
-    job["stages"]["tts"]["message"] = f"配音 {len(audio_files)} 句,{full_info['duration']:.1f}s"
+    job["stages"]["tts"]["message"] = f"配音 {len(audio_files)} 句,{full_info['duration']:.1f}s" + (f"；{tempo_note}" if tempo_note else "")
+    from . import script
+    script._narration_segments(job, jdir)

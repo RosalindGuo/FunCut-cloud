@@ -91,6 +91,30 @@ class BeatSelectionTests(unittest.TestCase):
              patch.object(beat_selection.VisualGuard, "check", side_effect=AssertionError("beat only")):
             script.run(self.job, self.root)
 
+    def test_safety_filter_preserves_every_beat_and_target_duration(self):
+        self.job["options"].update(enable_safety_audit=True, safety_action="auto_remove")
+        self.job["artifacts"]["safety_audit"] = "work/safety.json"
+        (self.root / "work/safety.json").write_text(json.dumps({"items": [
+            {"video": 0, "start": 0, "end": 3, "severity": "block"},
+            {"video": 1, "start": 0, "end": 1, "severity": "block"},
+        ]}))
+        out = self.run_script()
+        self.assertEqual(out["total_duration"], 6)
+        self.assertEqual([s["duration"] for s in out["segments"]], [2, 2, 2])
+        self.assertEqual(out["segments"][0]["start"], 3)
+        self.assertEqual(out["segments"][1]["start"], 1)
+
+    def test_fragments_of_same_shot_are_not_reused_to_pad_duration(self):
+        self.job["options"].update(enable_safety_audit=True, safety_action="auto_remove")
+        self.job["artifacts"]["safety_audit"] = "work/safety.json"
+        for entry in self.highlights:
+            entry["segments"] = entry["segments"][:1]
+        (self.root / "work/safety.json").write_text(json.dumps({"items": [
+            {"video": i, "start": 3, "end": 5, "severity": "block"} for i in range(2)
+        ]}))
+        with self.assertRaisesRegex(RuntimeError, "不重复镜头不足"):
+            self.run_script()
+
 
 class VisualTests(unittest.TestCase):
     def test_black_and_white_blank(self):

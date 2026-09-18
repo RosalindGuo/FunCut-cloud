@@ -218,7 +218,7 @@ def _spoken_units(text: str, language_code: str) -> int:
     return len(re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:[-'][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?", text))
 
 
-def _validate(plan: dict, media: list[dict], target: float, language_code: str = "en-US", perspective_code: str = "third_person") -> list[str]:
+def _validate(plan: dict, media: list[dict], target: float, language_code: str = "en-US", perspective_code: str = "third_person", spoken_units_target: float | None = None) -> list[str]:
     problems = []
     lines = plan.get("lines")
     if not isinstance(lines, list) or not lines:
@@ -258,15 +258,17 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
     if total < target * 0.45:
         problems.append(f"selected source duration is too short: {total:.1f}s")
     language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
+    spoken_target_seconds = (spoken_units_target / language["words_per_second"]
+                             if spoken_units_target else target)
     estimated_spoken_seconds = spoken_units / max(float(language["words_per_second"]), 0.1)
-    if estimated_spoken_seconds < target * 0.9:
-        min_units = int(target * float(language["words_per_second"]) * 0.9)
+    if estimated_spoken_seconds < spoken_target_seconds * 0.9:
+        min_units = int(spoken_target_seconds * float(language["words_per_second"]) * 0.9)
         problems.append(
             f"narration is too short: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
             f"write at least {min_units} target-language words/characters"
         )
-    if estimated_spoken_seconds > target * 1.12:
-        max_units = int(target * float(language["words_per_second"]) * 1.08)
+    if estimated_spoken_seconds > spoken_target_seconds * 1.12:
+        max_units = int(spoken_target_seconds * float(language["words_per_second"]) * 1.08)
         problems.append(
             f"narration is too long: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
             f"write no more than {max_units} target-language words/characters"
@@ -301,7 +303,7 @@ def _normalize_plan(plan: dict) -> tuple[dict, str]:
     return fixed, "已自动修正 LLM 输出字段类型" if changed else ""
 
 
-def run(job: dict, jdir: Path) -> None:
+def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: float | None = None) -> None:
     srt_map = job["artifacts"].get("subtitles") or {}
     parts = []
     for key in sorted(srt_map, key=int):
@@ -318,15 +320,21 @@ def run(job: dict, jdir: Path) -> None:
     language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
     min_words = max(35, int(target * language["words_per_second"] * 0.9))
     max_words = max(45, int(target * language["words_per_second"] * 1.18))
+    if spoken_units_target:
+        min_words = max(1, int(spoken_units_target * 0.9))
+        max_words = max(min_words, int(spoken_units_target * 1.08))
     style = STYLE_LABELS.get(opts.get("narration_style"), STYLE_LABELS["suspense"])
     perspective_code = opts.get("narration_perspective") or "third_person"
     if perspective_code not in PERSPECTIVE_LABELS:
         perspective_code = "third_person"
     perspective = PERSPECTIVE_LABELS[perspective_code]
-    safety_exclusions = safety_audit.exclusions_prompt(job, jdir)
+    safety_exclusions = (safety_audit.exclusions_prompt(job, jdir)
+                         if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove" else "")
     subtitle_timeline = "\n".join(parts)
     if safety_exclusions:
         subtitle_timeline += "\n\n" + safety_exclusions
+    if length_feedback:
+        subtitle_timeline += "\n\nPrevious audio/footage validation failed. Revise the script:\n" + length_feedback
     prompt = PROMPT_TEMPLATE.format(
         target_seconds=int(target),
         style=style,
@@ -368,9 +376,12 @@ def run(job: dict, jdir: Path) -> None:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
         try:
             if zhuque_client.configured(settings.zhuque.narration_task_code):
+                attempt_variables = dict(zhuque_variables)
+                if last_problems:
+                    attempt_variables["subtitle_timeline"] += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
                 jobstore.add_usage(job, "zhuque_llm_requests", 1)
-                jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(zhuque_variables, ensure_ascii=False)))
-                plan = _call_zhuque(zhuque_variables)
+                jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(attempt_variables, ensure_ascii=False)))
+                plan = _call_zhuque(attempt_variables)
             else:
                 jobstore.add_usage(job, "aliyun_llm_requests", 1)
                 jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(attempt_prompt))
@@ -412,7 +423,7 @@ def run(job: dict, jdir: Path) -> None:
             removed = before - len(plan["lines"])
             if removed:
                 normalize_note = "；".join(filter(None, [normalize_note, f"已移除 {removed} 句风险画面对应解说"]))
-        last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code)
+        last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code, spoken_units_target)
         if not last_problems:
             plan["language"] = language["locale"]
             plan["language_name"] = language["name"]

@@ -5,6 +5,7 @@ storage/
 .analysis/
 .runtime-test-temp/
 .test-tmp/
+.test-deps/
 tests/.tmp/
 tests/.tmp_runtime/
 tests/tmp_runtime_fresh/

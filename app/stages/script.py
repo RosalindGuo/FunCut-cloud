@@ -17,6 +17,12 @@ from . import beat_selection, plot_quality, safety_audit
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
 DEFAULT_TARGET = 30.0
+
+
+class NarrationFootageError(RuntimeError):
+    """Narration must be replanned to fit available safe footage."""
+
+
 ENDING_TAIL_PAD = 1.2
 PLOT_MERGE_GAP = 2.5
 PLOT_CONTEXT_TARGET = 2.4
@@ -586,9 +592,23 @@ def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, 
         src_end = min(float(line["source_end"]), float(media["duration"]))
         media_duration = float(media["duration"])
         audio_dur = float(line.get("duration") or max(0.8, src_end - start))
-        duration = min(media_duration, max(0.8, audio_dur))
-        if start + duration > media_duration:
-            start = max(0.0, media_duration - duration)
+        duration = max(0.0, audio_dur)
+        opts = job.get("options") or {}
+        if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
+            safe = safety_audit.safe_fragments(job, jdir, vi, 0.0, media_duration)
+        else:
+            safe = [(0.0, media_duration)]
+        # Stay within a safe scene overlapping the planned footage. Never shift
+        # to an unrelated episode or let a longer voice line cross a risk range.
+        candidates = [(a, b) for a, b in safe
+                      if a < src_end and b > start and b - a >= duration]
+        if not candidates or duration <= 0:
+            raise NarrationFootageError(
+                f"解说安全画面不足：video {vi} 的 {start:.3f}-{src_end:.3f}s 场景无法覆盖 {duration:.3f}s 配音。"
+                "请选择同一剧情的更长安全场景，或将这句解说拆成对应不同安全场景的短句。"
+            )
+        a, b = min(candidates, key=lambda pair: abs(max(pair[0], min(start, pair[1] - duration)) - start))
+        start = max(a, min(start, b - duration))
         segments.append({
             "src": media["path"],
             "start": round(start, 3),
@@ -602,20 +622,44 @@ def _narration_segments(job: dict, jdir: Path) -> tuple[list[dict], str | None, 
         raise RuntimeError("对应语言解说模式未生成可用片段")
     audio_total = float(tts.get("audio_duration") or 0)
     video_total = sum(float(s["duration"]) for s in segments)
-    if audio_total > video_total:
-        last = segments[-1]
-        media = next((m for m in job["media"] if m["path"] == last["src"]), None)
-        if media:
-            media_duration = float(media["duration"])
-            needed = audio_total - video_total
-            new_duration = min(media_duration, float(last["duration"]) + needed)
-            new_start = float(last["start"])
-            if new_start + new_duration > media_duration:
-                new_start = max(0.0, media_duration - new_duration)
-            last["start"] = round(new_start, 3)
-            last["duration"] = round(new_duration, 3)
-    _extend_last_segment_tail(job, jdir, segments)
+    if abs(audio_total - video_total) > 0.15:
+        raise RuntimeError("解说音画时长不一致，请重新生成配音后重试")
     return segments, tts.get("audio"), tts.get("subtitles")
+
+
+def _trim_concat_dialogue(job: dict, jdir: Path, segments: list[dict]) -> str:
+    """Trim only cut boundaries inward; never move episode order or add footage."""
+    cues_by_src = _subtitle_cues_by_src(job, jdir)
+    kept = []
+    changed = 0
+    unverified = False
+    for segment in segments:
+        if "_safe_start" not in segment:
+            kept.append(segment)
+            continue
+        cues = cues_by_src.get(segment["src"], [])
+        if not cues:
+            unverified = True
+            kept.append(segment)
+            continue
+        start = segment["start"]
+        end = start + segment["duration"]
+        for a, b in cues:
+            if a < start < b:
+                start = max(start, b)
+            if a < end < b:
+                end = min(end, a)
+        if start != segment["start"] or end != segment["start"] + segment["duration"]:
+            changed += 1
+        if end - start >= 0.6:
+            kept.append({**segment, "start": round(start, 3), "duration": round(end - start, 3)})
+    if not kept:
+        raise RuntimeError("安全删减后没有可用于拼接的完整片段，请增加其他素材")
+    segments[:] = kept
+    notes = [f"{changed} 处删减边界已避开半句对白"] if changed else []
+    if unverified:
+        notes.append("已移除风险画面；素材无对白时间轴，请预览检查删减处的剧情衔接")
+    return "；".join(notes)
 
 
 def run(job: dict, jdir: Path) -> None:
@@ -643,7 +687,8 @@ def run(job: dict, jdir: Path) -> None:
         removed = sum(1 for item in decisions.values() if item.get("trimmed"))
         job["stages"]["script"]["message"] = f"按上传顺序拼接，裁去 {removed} 个无效片尾"
         segments, safety_note = _apply_safety_filter(job, jdir, segments)
-        _add_script_notes(job, [safety_note])
+        dialogue_note = _trim_concat_dialogue(job, jdir, segments)
+        _add_script_notes(job, [safety_note, dialogue_note])
         _append_outro(job, segments)
         _finalize(job, jdir, segments, mode="concat")
         return
@@ -680,7 +725,17 @@ def run(job: dict, jdir: Path) -> None:
         raise RuntimeError("可用节拍长度不足以达到目标时长，请更换 BGM 或缩短目标时长")
 
     # Reserve the entire candidate shot once selected, not just its used prefix.
-    pools = [list(entry["segments"]) for entry in highlights]
+    auto_remove = opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove"
+    pools = []
+    for entry in highlights:
+        pool = []
+        for shot in entry["segments"]:
+            start, end = float(shot["start"]), float(shot["end"])
+            fragments = (safety_audit.safe_fragments(job, jdir, entry["video_index"], start, end)
+                         if auto_remove else [(start, end)])
+            for a, b in fragments:
+                pool.append({**shot, "start": a, "end": b, "shot_start": start, "shot_end": end})
+        pools.append(pool)
     if not any(pools):
         raise RuntimeError("没有可用的高光片段")
 
@@ -701,7 +756,8 @@ def run(job: dict, jdir: Path) -> None:
                 start, end = float(seg["start"]), float(seg["end"])
                 if end - start + 0.001 < dur:
                     continue
-                if any(start < old_end and end > old_start for old_start, old_end in used_shots.get(src, [])):
+                shot_start, shot_end = seg["shot_start"], seg["shot_end"]
+                if any(shot_start < old_end and shot_end > old_start for old_start, old_end in used_shots.get(src, [])):
                     pool.remove(seg)
                     continue
                 reason, frames = guard.check(jdir / src, start, dur)
@@ -714,7 +770,7 @@ def run(job: dict, jdir: Path) -> None:
                         "ost": 0,               # v1.1: 0=丢原声配解说 1=保留原声
                         "narration_text": None,  # v1.1: 解说稿文本
                     })
-                    used_shots.setdefault(src, []).append((start, end))
+                    used_shots.setdefault(src, []).append((shot_start, shot_end))
                     guard.accepted.append(frames)
                     report["selected"].append({"src": src, "shot_start": start, "shot_end": end, "duration": dur})
                     placed = True
@@ -727,7 +783,10 @@ def run(job: dict, jdir: Path) -> None:
 
     if not segments:
         raise RuntimeError("未能编排出任何片段,请检查素材时长")
-    segments, safety_note = _apply_safety_filter(job, jdir, segments)
+    # Candidates were filtered before selection, so no post-cut can shift beats.
+    safety_note = "已从安全片段选镜头并保留完整节拍时长" if auto_remove else ""
+    if abs(sum(s["duration"] for s in segments) - target) > 0.05:
+        raise RuntimeError("卡点安全镜头时长不足，请增加素材或缩短目标时长")
     report["checked"] = guard.checked
     (jdir / "work" / "beat_selection.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     job["artifacts"]["beat_selection"] = "work/beat_selection.json"
@@ -740,6 +799,16 @@ def _finalize(job: dict, jdir: Path, segments: list[dict], mode: str,
               narration_audio: str | None = None,
               narration_subtitles: str | None = None) -> None:
     opts = job["options"]
+    if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
+        by_src = {media["path"]: i for i, media in enumerate(job.get("media") or [])}
+        ranges = safety_audit.blocked_ranges(job, jdir)
+        for segment in segments:
+            if segment.get("outro"):
+                continue
+            start = float(segment["start"])
+            end = start + float(segment["duration"])
+            if any(start < b and end > a for a, b in ranges.get(by_src[segment["src"]], [])):
+                raise RuntimeError("成片安全复查未通过：最终画面仍包含已标记的风险区间")
     target_set = CLOUD_ORIENTATIONS if _cloud_render_enabled() else ORIENTATIONS
     w, h = target_set.get(opts.get("orientation", "landscape"), target_set["landscape"])
     fps = 24 if _cloud_render_enabled() else 30
