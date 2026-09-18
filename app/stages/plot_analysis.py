@@ -8,7 +8,7 @@ import requests
 
 from .. import jobstore
 from ..config import settings
-from . import plot_quality, zhuque_client
+from . import plot_quality, safety_audit, script, zhuque_client
 from .llm_json import parse_json_object
 
 
@@ -116,6 +116,7 @@ def _call_zhuque(
     revision_issues: list[str] | None = None,
     previous_plot: dict | None = None,
     candidate_mode: bool = False,
+    constraints: str = "",
 ) -> dict:
     if candidate_mode:
         runtime_prompt = f"""Analyze this chronological subset only.
@@ -144,6 +145,8 @@ Subtitle timeline:
 
 Subtitle timeline:
 {subtitle_timeline}"""
+    if constraints:
+        runtime_prompt += "\n\n" + constraints
     if revision_issues:
         runtime_prompt += "\n\nThe previous draft failed quality review:\n- " + "\n- ".join(revision_issues)
         if previous_plot:
@@ -593,7 +596,7 @@ def _supplement_short_plot(
     )
 
 
-def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float, constraints: str = "") -> tuple[dict, str]:
     subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
     previous_plot = None
     revision_issues = None
@@ -604,7 +607,7 @@ def _zhuque_single_pass(parts_by_video: list[tuple[int, str]], job: dict, target
         jobstore.save(job)
         jobstore.add_usage(job, "zhuque_llm_requests", 1)
         jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(subtitle_timeline))
-        plot = _call_zhuque(target, subtitle_timeline, revision_issues, previous_plot)
+        plot = _call_zhuque(target, subtitle_timeline, revision_issues, previous_plot, constraints=constraints)
         plot, note, problems = _prepare_plot(plot, job["media"], target)
         quality_problems = _narrative_quality_problems(plot)
         if not problems and not quality_problems:
@@ -631,7 +634,7 @@ def _select_fallback_parts(parts_by_video: list[tuple[int, str]], limit: int = M
     return sorted(ranked[:limit], key=lambda item: item[0])
 
 
-def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float, constraints: str = "") -> tuple[dict, str]:
     story_groups = _partition_story_groups(parts_by_video)
     candidates = []
     total_characters = sum(len(timeline) for _video_index, timeline in parts_by_video)
@@ -649,7 +652,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
         jobstore.add_usage(job, "zhuque_llm_requests", 1)
         jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(timeline))
         try:
-            candidate = _call_zhuque(group_target, timeline, candidate_mode=True)
+            candidate = _call_zhuque(group_target, timeline, candidate_mode=True, constraints=constraints)
             candidate, _note, problems = _prepare_plot(candidate, job["media"], group_target)
         except Exception as exc:
             group_errors.append(f"第 {position} 组: {exc}")
@@ -679,7 +682,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
         jobstore.save(job)
         jobstore.add_usage(job, "zhuque_llm_requests", 1)
         jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(compact_timeline))
-        plot = _call_zhuque(target, compact_timeline, revision_issues, previous_plot)
+        plot = _call_zhuque(target, compact_timeline, revision_issues, previous_plot, constraints=constraints)
         plot, note, problems = _prepare_plot(plot, job["media"], target)
         quality_problems = _narrative_quality_problems(plot)
         if not problems and not quality_problems:
@@ -707,7 +710,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
     raise RuntimeError("全局剧情质量校验未通过: " + "; ".join((revision_issues or [])[:5]))
 
 
-def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float, constraints: str = "") -> tuple[dict, str]:
     subtitle_timeline = "\n".join(timeline for _video_index, timeline in parts_by_video)
     prompt = PROMPT_TEMPLATE.format(
         target=int(target),
@@ -716,6 +719,7 @@ def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: f
         maximum_duration=f"{plot_quality.POLICY.maximum_duration(target):.1f}",
         subtitles=subtitle_timeline,
     )
+    prompt += "\n\n" + constraints
     last_problems: list[str] = []
     for attempt in range(MAX_RETRIES + 1):
         job["stages"]["plot_analysis"]["message"] = f"剧情筛选：分析 {attempt + 1}/{MAX_RETRIES + 1}"
@@ -736,38 +740,79 @@ def _direct_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: f
     raise RuntimeError("LLM 输出校验未通过: " + "; ".join(last_problems[:5]))
 
 
-def _zhuque_hybrid_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float) -> tuple[dict, str]:
+def _zhuque_hybrid_analysis(parts_by_video: list[tuple[int, str]], job: dict, target: float, constraints: str = "") -> tuple[dict, str]:
     if _needs_grouped_analysis(parts_by_video):
         job["stages"]["plot_analysis"]["message"] = "素材较长，启用分组剧情分析"
         jobstore.save(job)
-        return _zhuque_two_pass(parts_by_video, job, target)
+        return _zhuque_two_pass(parts_by_video, job, target, constraints)
     try:
-        return _zhuque_single_pass(parts_by_video, job, target)
+        return _zhuque_single_pass(parts_by_video, job, target, constraints)
     except Exception as exc:
         if "剧情质量校验未通过" in str(exc):
             raise
         job["stages"]["plot_analysis"]["message"] = "单次分析未通过，切换分段兜底"
         jobstore.save(job)
-        plot, note = _zhuque_two_pass(parts_by_video, job, target)
+        plot, note = _zhuque_two_pass(parts_by_video, job, target, constraints)
         return plot, f"单次分析未通过：{exc}；{note}"
 
 
 def run(job: dict, jdir: Path) -> None:
+    opts = job.get("options") or {}
+    auto_remove = opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove"
+    blocked = safety_audit.blocked_ranges(job, jdir) if auto_remove else {}
+    constraints = safety_audit.exclusions_prompt(job, jdir) if blocked else ""
     srt_map = job["artifacts"].get("subtitles") or {}
     parts_by_video = []
     for key in sorted(srt_map, key=int):
         srt_text = (jdir / srt_map[key]).read_text(encoding="utf-8")
         timeline = _srt_to_prompt_lines(srt_text, int(key))
+        if blocked:
+            safe_lines = []
+            for line in timeline.splitlines():
+                match = _PROMPT_LINE.match(line)
+                if match and not any(
+                    float(match[2]) < end and float(match[3]) > start
+                    for start, end in blocked.get(int(key), [])
+                ):
+                    safe_lines.append(line)
+            timeline = "\n".join(safe_lines)
         if timeline:
             parts_by_video.append((int(key), timeline))
     if not parts_by_video:
+        if blocked:
+            raise RuntimeError("安全筛选后无法组成完整剧情：没有可用的完整对白，请增加其他素材或缩短目标时长")
         raise RuntimeError("素材中没有识别到任何对白，剧情模式无法工作；请改用卡点混剪模式")
 
     target = float(job["options"].get("target_duration") or 30)
-    if zhuque_client.configured(settings.zhuque.highlight_task_code):
-        plot, notes = _zhuque_hybrid_analysis(parts_by_video, job, target)
-    else:
-        plot, notes = _direct_analysis(parts_by_video, job, target)
+    for attempt in range(2):
+        plot = None
+        try:
+            if zhuque_client.configured(settings.zhuque.highlight_task_code):
+                plot, notes = _zhuque_hybrid_analysis(parts_by_video, job, target, constraints)
+            else:
+                plot, notes = _direct_analysis(parts_by_video, job, target, constraints)
+            script.prepare_plot_segments(job, jdir, plot)
+            break
+        except RuntimeError as exc:
+            if plot is None and not any(marker in str(exc) for marker in (
+                "剧情质量校验未通过", "LLM 输出校验未通过", "未返回可用候选片段",
+            )):
+                raise
+            # Reuse ASR, separation and audit results; only reselect the story once.
+            if attempt:
+                prefix = "安全筛选后无法组成完整剧情" if blocked else "剧情有效时长不足"
+                raise RuntimeError(f"{prefix}：自动重新选段后仍未满足目标时长，请增加其他素材或缩短目标时长。{exc}") from exc
+            constraints += (
+                "\nThe previous edit failed AFTER safety removal and complete-dialogue alignment: "
+                + str(exc)
+                + "\nReselect different safe, complete scenes to reach the requested duration. "
+                "Do not bridge an excluded interval or repeat scenes to pad the duration.\nPrevious edit:\n"
+                + json.dumps(plot, ensure_ascii=False)
+            )
+            job["stages"]["plot_analysis"]["message"] = "可用剧情时长不足，正在自动重新选段"
+            jobstore.save(job)
+    if attempt:
+        notes = "已自动重新选段并通过成片时长检查；" + notes
 
     out = jdir / "work" / "plot.json"
     out.write_text(json.dumps(plot, ensure_ascii=False, indent=2), encoding="utf-8")

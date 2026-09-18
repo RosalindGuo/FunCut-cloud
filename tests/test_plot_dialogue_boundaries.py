@@ -363,7 +363,7 @@ By the laws of the divine realm, she must die.
             result = plot_analysis._zhuque_hybrid_analysis(parts, job, 60)
         self.assertEqual(result, expected)
         single_pass.assert_not_called()
-        grouped.assert_called_once_with(parts, job, 60)
+        grouped.assert_called_once_with(parts, job, 60, "")
 
     def test_story_groups_preserve_upload_order_and_cover_every_video(self):
         parts = [(index, "x" * 2000) for index in range(6)]

@@ -156,6 +156,10 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "安全筛选后无法组成完整剧情" in message:
+        return "移除风险画面后，系统尝试重新选段仍未能组成要求时长的完整视频。请增加其他剧情素材或缩短目标时长后重试，积分已退回。"
+    if "剧情有效时长不足" in message or "剪辑脚本有效时长不足" in message:
+        return "系统未能选出足够的连贯剧情来达到目标时长，请增加素材或缩短目标时长后重试，积分已退回。"
     if stage_name == "separate" and (
         "system/operator/operator_id" in text or "朱雀音频调用身份缺少" in message
     ):

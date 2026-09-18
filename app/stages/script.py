@@ -112,9 +112,10 @@ def _loop_beats_for_target(beats: list[float], bgm_duration: float, target_durat
     return sorted(set(expanded))
 
 
-def _plot_segments(job: dict, jdir: Path) -> list[dict]:
+def _plot_segments(job: dict, jdir: Path, plot: dict | None = None) -> list[dict]:
     """Plot mode: opening hook followed by model-selected source scenes."""
-    plot = json.loads((jdir / job["artifacts"]["plot"]).read_text(encoding="utf-8"))
+    if plot is None:
+        plot = json.loads((jdir / job["artifacts"]["plot"]).read_text(encoding="utf-8"))
     segments = []
 
     hook = plot["hook"]
@@ -477,6 +478,29 @@ def _assert_plot_duration(job: dict, segments: list[dict]) -> None:
     plot_quality.assert_script_duration(target, segments)
 
 
+def prepare_plot_segments(job: dict, jdir: Path, plot: dict | None = None) -> tuple[list[dict], list[str]]:
+    """Preview the exact renderable edit without writing artifacts or calling models."""
+    segments = _plot_segments(job, jdir, plot)
+    segments, safety_note = _apply_safety_filter(job, jdir, segments)
+    notes = [safety_note, _protect_dialogue_segments(job, jdir, segments)]
+    notes.append(_fit_protected_plot_duration(job, segments))
+    notes.append(_extend_last_segment_tail(job, jdir, segments))
+    notes.append(_supplement_complete_dialogue_duration(job, jdir, segments))
+    notes.append(_fit_protected_plot_duration(job, segments))
+    opts = job.get("options") or {}
+    if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
+        # Dialogue expansion/merging must not bring excluded frames back in.
+        by_src = {media["path"]: index for index, media in enumerate(job["media"])}
+        ranges = safety_audit.blocked_ranges(job, jdir)
+        for segment in segments:
+            start = float(segment["start"])
+            end = start + float(segment["duration"])
+            if any(start < b and end > a for a, b in ranges.get(by_src[segment["src"]], [])):
+                raise RuntimeError("完整对白扩展后仍与安全移除区间重叠，需要重新选择安全剧情")
+    _assert_plot_duration(job, segments)
+    return segments, notes
+
+
 def _extend_last_segment_tail(job: dict, jdir: Path, segments: list[dict], pad: float = ENDING_TAIL_PAD) -> str:
     if not segments:
         return ""
@@ -631,22 +655,8 @@ def run(job: dict, jdir: Path) -> None:
                   narration_subtitles=narration_subtitles)
         return
     if opts.get("mode") == "plot":
-        segments = _plot_segments(job, jdir)
-        segments, safety_note = _apply_safety_filter(job, jdir, segments)
-        dialogue_note = _protect_dialogue_segments(job, jdir, segments)
-        duration_note = _fit_protected_plot_duration(job, segments)
-        ending_note = _extend_last_segment_tail(job, jdir, segments)
-        supplement_note = _supplement_complete_dialogue_duration(job, jdir, segments)
-        final_duration_note = _fit_protected_plot_duration(job, segments)
-        _add_script_notes(job, [
-            safety_note,
-            dialogue_note,
-            duration_note,
-            ending_note,
-            supplement_note,
-            final_duration_note,
-        ])
-        _assert_plot_duration(job, segments)
+        segments, notes = prepare_plot_segments(job, jdir)
+        _add_script_notes(job, notes)
         for segment in segments:
             segment.pop("_safe_start", None)
             segment.pop("_safe_end", None)
