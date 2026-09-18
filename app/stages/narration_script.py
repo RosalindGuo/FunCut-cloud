@@ -208,6 +208,8 @@ def _call_zhuque(variables: dict) -> dict:
         settings.zhuque.narration_task_code,
         template_variables,
         prompt=prompt,
+        thinking="disabled",
+        max_tokens=4000,
     )
 
 

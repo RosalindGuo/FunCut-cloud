@@ -165,6 +165,14 @@ def test_zhuque_retry_receives_validation_feedback(tmp_path):
     assert "narration is too short" in call.call_args.args[0]["subtitle_timeline"]
 
 
+def test_narration_request_bounds_provider_generation():
+    with mock.patch.object(narration_script.zhuque_client, "call_text_task", return_value={}) as call:
+        narration_script._call_zhuque({"subtitle_timeline": "story and feedback"})
+    assert call.call_args.kwargs["thinking"] == "disabled"
+    assert call.call_args.kwargs["max_tokens"] == 4000
+    assert call.call_args.kwargs["prompt"] == "story and feedback"
+
+
 def test_final_safety_check_rejects_risky_narration(tmp_path):
     job, _ = make_job(tmp_path)
     with pytest.raises(RuntimeError, match="成片安全复查"):
