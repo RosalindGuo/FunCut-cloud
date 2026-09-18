@@ -202,6 +202,15 @@ def _call_llm(prompt: str) -> dict:
 
 def _call_zhuque(variables: dict) -> dict:
     prompt = str(variables.get("subtitle_timeline") or "")
+    if variables.get("min_spoken_units") and variables.get("max_spoken_units"):
+        prompt += (
+            "\n\nMandatory length for this request: "
+            f"{variables['target_duration_seconds']} seconds in {variables['target_language_name']}. "
+            f"The TOTAL spoken text across ALL lines must contain {variables['min_spoken_units']}"
+            f"-{variables['max_spoken_units']} target-language words/characters, NOT per line. "
+            "Count only lines[].text, excluding the summary. Shorten the story to fit this total budget. "
+            "Check the total before returning JSON; do not add extra narration to explain omitted events."
+        )
     template_variables = dict(variables)
     template_variables["subtitle_timeline"] = "Use the subtitle timeline provided in the user prompt."
     return zhuque_client.call_text_task(
@@ -321,7 +330,7 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
     language_code = opts.get("target_narration_language") or "en-US"
     language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
     min_words = max(35, int(target * language["words_per_second"] * 0.9))
-    max_words = max(45, int(target * language["words_per_second"] * 1.18))
+    max_words = max(min_words, int(target * language["words_per_second"] * 1.08))
     if spoken_units_target:
         min_words = max(1, int(spoken_units_target * 0.9))
         max_words = max(min_words, int(spoken_units_target * 1.08))
@@ -369,6 +378,7 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
     )
 
     last_problems: list[str] = []
+    previous_plan: dict | None = None
     used_safety_retry = False
     for attempt in range(MAX_RETRIES + 1):
         job["stages"]["narration_script"]["message"] = f"生成解说文案 {attempt + 1}/{MAX_RETRIES + 1}"
@@ -376,11 +386,15 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
         attempt_prompt = prompt
         if last_problems:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
+            if previous_plan:
+                attempt_prompt += "\nPrevious draft to revise:\n" + json.dumps(previous_plan, ensure_ascii=False)
         try:
             if zhuque_client.configured(settings.zhuque.narration_task_code):
                 attempt_variables = dict(zhuque_variables)
                 if last_problems:
                     attempt_variables["subtitle_timeline"] += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
+                    if previous_plan:
+                        attempt_variables["subtitle_timeline"] += "\nPrevious draft to revise:\n" + json.dumps(previous_plan, ensure_ascii=False)
                 jobstore.add_usage(job, "zhuque_llm_requests", 1)
                 jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(attempt_variables, ensure_ascii=False)))
                 plan = _call_zhuque(attempt_variables)
@@ -410,6 +424,7 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
         plan, normalize_note = _normalize_plan(plan)
+        previous_plan = plan
         if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
             before = len(plan.get("lines") or [])
             plan["lines"] = [

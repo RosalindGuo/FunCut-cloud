@@ -163,6 +163,7 @@ def test_zhuque_retry_receives_validation_feedback(tmp_path):
         narration_script.run(job, tmp_path)
     assert call.call_count == 2
     assert "narration is too short" in call.call_args.args[0]["subtitle_timeline"]
+    assert "Previous draft to revise" in call.call_args.args[0]["subtitle_timeline"]
 
 
 def test_narration_request_bounds_provider_generation():
@@ -171,6 +172,16 @@ def test_narration_request_bounds_provider_generation():
     assert call.call_args.kwargs["thinking"] == "disabled"
     assert call.call_args.kwargs["max_tokens"] == 4000
     assert call.call_args.kwargs["prompt"] == "story and feedback"
+
+
+def test_word_budget_reaches_provider_prompt_not_only_template_variables():
+    with mock.patch.object(narration_script.zhuque_client, "call_text_task", return_value={}) as call:
+        narration_script._call_zhuque({"subtitle_timeline": "story", "min_spoken_units": 82,
+                                      "max_spoken_units": 98, "target_duration_seconds": 30,
+                                      "target_language_name": "English"})
+    prompt = call.call_args.kwargs["prompt"]
+    assert "82-98" in prompt
+    assert "TOTAL spoken text across ALL lines" in prompt
 
 
 def test_final_safety_check_rejects_risky_narration(tmp_path):
