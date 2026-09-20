@@ -485,7 +485,7 @@ def run(job: dict, jdir: Path) -> None:
             mix += f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
             streams += "[ba]"
             count = 3
-        mix += f"{streams}amix=inputs={count}:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
+        mix += f"{streams}amix=inputs={count}:duration=first:normalize=0,aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100[aout]"
         export(args + ["-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
                        "-c:v", "copy", *AAC, "-shortest", str(final)], desc="解说与原声音轨混音导出")
     elif narration_audio and script.get("bgm"):
@@ -494,7 +494,7 @@ def run(job: dict, jdir: Path) -> None:
         mix = (
             f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[na];"
             f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
+            "[na][ba]amix=inputs=2:duration=first:normalize=0,aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100[aout]"
         )
         export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
@@ -507,7 +507,7 @@ def run(job: dict, jdir: Path) -> None:
         export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.891:level=false",
+             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100",
              *AAC, "-shortest", str(final)],
             desc="解说响度优化导出",
         )
@@ -515,7 +515,7 @@ def run(job: dict, jdir: Path) -> None:
         mix = (
             f"[0:a]volume={source_vol}[va];"
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
+            "[va][ba]amix=inputs=2:duration=first:normalize=0,aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100[aout]"
         )
         export(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
@@ -528,7 +528,7 @@ def run(job: dict, jdir: Path) -> None:
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},"
-                    f"afade=t=out:st={fade_start:.2f}:d=2,alimiter=limit=0.891:level=false",
+                    f"afade=t=out:st={fade_start:.2f}:d=2,aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100",
              *AAC, "-shortest", str(final)],
             desc="混入 BGM 导出",
         )
@@ -536,7 +536,7 @@ def run(job: dict, jdir: Path) -> None:
         if with_audio:
             export(
                 ["-i", str(timeline), "-map", "0:v", "-map", "0:a", "-c:v", "copy",
-                 "-af", f"volume={source_vol}", *AAC, str(final)],
+                 "-af", f"volume={source_vol},aresample=192000,alimiter=limit=0.794328:level=false,aresample=44100", *AAC, str(final)],
                 desc="导出成品",
             )
         else:

@@ -698,7 +698,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
     if previous_plot:
         supplemented, supplement_note, supplement_problems = _supplement_short_plot(
             previous_plot,
-            candidates,
+            candidates + [_timeline_candidate_plot("\n".join(t for _, t in parts_by_video))],
             job["media"],
             target,
         )

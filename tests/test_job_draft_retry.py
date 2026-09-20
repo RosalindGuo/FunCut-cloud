@@ -19,10 +19,17 @@ class JobDraftRetryTests(unittest.TestCase):
                 video.write_bytes(b"sample-video")
                 source["inputs"]["videos"] = ["input/v0_sample.mp4"]
                 source["status"] = "failed"
+                (source_dir / "work" / "sub.srt").write_text("cached subtitles", encoding="utf-8")
+                source["artifacts"]["subtitles"] = {"0": "work/sub.srt"}
+                source["stages"]["subtitles"]["status"] = "done"
+                source["stages"]["safety_audit"]["status"] = "failed"
                 jobstore.save(source)
 
                 cloned = jobstore.clone_failed_job(source)
 
+                self.assertIn("subtitles", cloned["reused_stages"])
+                self.assertNotIn("safety_audit", cloned["reused_stages"])
+                self.assertEqual((jobstore.job_dir(cloned["id"]) / "work/sub.srt").read_text(), "cached subtitles")
                 self.assertNotEqual(cloned["id"], source["id"])
                 self.assertEqual(cloned["options"], source["options"])
                 self.assertEqual(cloned["inputs"], source["inputs"])

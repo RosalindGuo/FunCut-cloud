@@ -230,8 +230,14 @@ def exclusions_prompt(job: dict, jdir: Path) -> str:
     return "\n".join(lines)
 
 
+def intervals_overlap(start: float, end: float, block_start: float, block_end: float) -> bool:
+    """Compare at microsecond precision, without floating-point boundary noise."""
+    a, b, c, d = (round(float(t) * 1_000_000) for t in (start, end, block_start, block_end))
+    return a < d and b > c
+
+
 def overlaps_block(job: dict, jdir: Path, video: int, start: float, end: float) -> bool:
-    return any(start < block_end and end > block_start for block_start, block_end in blocked_ranges(job, jdir).get(video, []))
+    return any(intervals_overlap(start, end, block_start, block_end) for block_start, block_end in blocked_ranges(job, jdir).get(video, []))
 
 
 def safe_fragments(job: dict, jdir: Path, video: int, start: float, end: float) -> list[tuple[float, float]]:

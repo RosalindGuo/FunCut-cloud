@@ -127,6 +127,42 @@ def clone_failed_job(source: dict) -> dict:
         bgm_source = (source.get("artifacts") or {}).get("bgm_source")
         if bgm_source:
             cloned["artifacts"]["bgm_source"] = json.loads(json.dumps(bgm_source))
+        reusable = {
+            "probe": ("outro_info",),
+            "audio_prep": ("analysis_audio", "bgm_wav", "bgm_duration"),
+            "separate": ("vocals",),
+            "subtitles": ("subtitles",),
+            "safety_audit": ("safety_audit",),
+        }
+        cloned["reused_stages"] = []
+        def copy_artifact(value):
+            if isinstance(value, dict):
+                return {k: copy_artifact(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [copy_artifact(v) for v in value]
+            if isinstance(value, str) and value.startswith("work/"):
+                src = (source_dir / value).resolve()
+                if not src.is_relative_to((source_dir / "work").resolve()) or not src.is_file():
+                    raise FileNotFoundError(value)
+                dst = cloned_dir / value
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            return value
+        for stage, keys in reusable.items():
+            if (source.get("stages", {}).get(stage) or {}).get("status") != "done":
+                continue
+            if stage == "probe" and not source.get("media"):
+                continue
+            if stage in ("subtitles", "safety_audit", "separate") and not all(k in source.get("artifacts", {}) for k in keys):
+                continue
+            try:
+                cached = {k: copy_artifact(source["artifacts"][k]) for k in keys if k in source.get("artifacts", {})}
+            except (FileNotFoundError, OSError):
+                continue
+            cloned["artifacts"].update(cached)
+            if stage == "probe":
+                cloned["media"] = json.loads(json.dumps(source["media"]))
+            cloned["reused_stages"].append(stage)
         cloned["draft_source_job_id"] = source_id
         save(cloned)
         return cloned

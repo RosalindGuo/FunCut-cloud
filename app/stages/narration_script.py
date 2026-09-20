@@ -202,6 +202,8 @@ def _call_llm(prompt: str) -> dict:
 
 def _call_zhuque(variables: dict) -> dict:
     prompt = str(variables.get("subtitle_timeline") or "")
+    if variables.get("revision_instructions"):
+        prompt += "\n" + str(variables["revision_instructions"])
     if variables.get("min_spoken_units") and variables.get("max_spoken_units"):
         prompt += (
             "\n\nMandatory length for this request: "
@@ -387,14 +389,14 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
         if last_problems:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
             if previous_plan:
-                attempt_prompt += "\nPrevious draft to revise:\n" + json.dumps(previous_plan, ensure_ascii=False)
+                attempt_prompt += "\nPrevious draft to revise; preserve correct facts and safe footage. Expand or shorten only as needed to meet the spoken length; do not repeat sentences or invent facts:\n" + json.dumps(previous_plan, ensure_ascii=False)
         try:
             if zhuque_client.configured(settings.zhuque.narration_task_code):
                 attempt_variables = dict(zhuque_variables)
                 if last_problems:
                     attempt_variables["subtitle_timeline"] += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
                     if previous_plan:
-                        attempt_variables["subtitle_timeline"] += "\nPrevious draft to revise:\n" + json.dumps(previous_plan, ensure_ascii=False)
+                        attempt_variables["subtitle_timeline"] += "\nPrevious draft to revise; preserve correct facts and safe footage. Expand or shorten only as needed to meet the spoken length; do not repeat sentences or invent facts:\n" + json.dumps(previous_plan, ensure_ascii=False)
                 jobstore.add_usage(job, "zhuque_llm_requests", 1)
                 jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(attempt_variables, ensure_ascii=False)))
                 plan = _call_zhuque(attempt_variables)
@@ -424,7 +426,6 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
             last_problems = [f"LLM did not return valid JSON: {exc}"]
             continue
         plan, normalize_note = _normalize_plan(plan)
-        previous_plan = plan
         if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
             before = len(plan.get("lines") or [])
             plan["lines"] = [
@@ -440,6 +441,7 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
             removed = before - len(plan["lines"])
             if removed:
                 normalize_note = "；".join(filter(None, [normalize_note, f"已移除 {removed} 句风险画面对应解说"]))
+        previous_plan = plan
         last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code, spoken_units_target)
         if not last_problems:
             plan["language"] = language["locale"]

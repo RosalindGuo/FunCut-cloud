@@ -501,7 +501,7 @@ def prepare_plot_segments(job: dict, jdir: Path, plot: dict | None = None) -> tu
         for segment in segments:
             start = float(segment["start"])
             end = start + float(segment["duration"])
-            if any(start < b and end > a for a, b in ranges.get(by_src[segment["src"]], [])):
+            if any(safety_audit.intervals_overlap(start, end, a, b) for a, b in ranges.get(by_src[segment["src"]], [])):
                 raise RuntimeError("完整对白扩展后仍与安全移除区间重叠，需要重新选择安全剧情")
     _assert_plot_duration(job, segments)
     return segments, notes
@@ -807,7 +807,7 @@ def _finalize(job: dict, jdir: Path, segments: list[dict], mode: str,
                 continue
             start = float(segment["start"])
             end = start + float(segment["duration"])
-            if any(start < b and end > a for a, b in ranges.get(by_src[segment["src"]], [])):
+            if any(safety_audit.intervals_overlap(start, end, a, b) for a, b in ranges.get(by_src[segment["src"]], [])):
                 raise RuntimeError("成片安全复查未通过：最终画面仍包含已标记的风险区间")
     target_set = CLOUD_ORIENTATIONS if _cloud_render_enabled() else ORIENTATIONS
     w, h = target_set.get(opts.get("orientation", "landscape"), target_set["landscape"])

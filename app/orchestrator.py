@@ -88,6 +88,9 @@ def _run_job(job_id: str) -> None:
     mode = job["options"].get("mode", "beat")
     for stage_name in jobstore.STAGE_ORDER:
         func = _STAGE_FUNCS[stage_name]
+        if stage_name in job.get("reused_stages", []):
+            jobstore.set_stage(job, stage_name, "done", "已复用原任务的成功结果")
+            continue
         if stage_name == "tail_analysis" and mode != "concat":
             jobstore.set_stage(job, stage_name, "skipped", "仅剧集智能拼接模式使用")
             continue
@@ -157,6 +160,10 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "narration is too short" in text or "narration is too long" in text:
+        return "解说文案长度与目标时长不匹配，自动修改后仍未达标。请重试或调整目标时长。"
+    if "成片安全复查未通过" in message:
+        return "剪辑结果未通过安全边界复查，任务已停止。请重试，若仍失败请联系管理员。"
     if "解说安全画面不足" in message:
         return "移除风险画面后，可用画面无法覆盖解说配音。系统已尝试重新选段，请增加相关剧情素材或缩短时长后重试，积分已退回。"
     if "解说配音时长未达标" in message or "解说音画时长不一致" in message:
