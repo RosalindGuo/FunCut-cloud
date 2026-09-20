@@ -3,6 +3,8 @@
 运行: uv run uvicorn app.main:app --port 8000
 """
 import asyncio
+import hashlib
+import re
 import json
 import logging
 import shutil
@@ -564,7 +566,11 @@ app.mount("/static", StaticFiles(directory=str(ROOT / "static")), name="static")
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        version = hashlib.sha256((ROOT / "static" / name).read_bytes()).hexdigest()[:16]
+        html = re.sub(r"/static/" + re.escape(name) + r'(?:\?v=[^"\s]*)?', f"/static/{name}?v={version}", html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin", response_class=HTMLResponse)

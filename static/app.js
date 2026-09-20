@@ -1216,64 +1216,61 @@ $("#job-form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   btn.textContent = "上传中...";
 
-  const fd = new FormData();
-  const videosToUpload = orderedVideoFiles.length ? orderedVideoFiles : Array.from(form.videos.files);
-  for (const f of videosToUpload) fd.append("videos", f);
-  const bgmSource = selectedBgmSource();
-  fd.append("bgm_source", bgmSource);
-  fd.append("bgm_library_id", bgmSource === "library" ? (form.bgm_library_id?.value || "") : "");
-  if (bgmSource === "library") {
-    const track = currentBgmTrack();
-    if (!track?.available) {
-      alert("当前系统 BGM 尚未放入本地文件，请换一首或选择自己上传 BGM。");
-      btn.disabled = false;
-      btn.textContent = "开始生成";
-      return;
-    }
-  }
-  if (bgmSource === "upload" && form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
-  if (form.outro.files[0]) fd.append("outro", form.outro.files[0]);
-  if (form.dedupe_overlay.files[0]) fd.append("dedupe_overlay", form.dedupe_overlay.files[0]);
-  fd.append("mode", currentMode());
-  fd.append("target_duration", form.target_duration.value);
-  fd.append("orientation", form.orientation.value);
-  fd.append("bgm_volume", form.bgm_volume.value);
-  fd.append("voice_volume", form.voice_volume.value);
-  fd.append("subtitle_language", form.subtitle_language?.value || "en");
-  fd.append("audio_language", form.audio_language?.value || "zh");
-  fd.append("target_narration_language", form.target_narration_language?.value || "en-US");
-  fd.append("narration_style", form.narration_style?.value || "suspense");
-  fd.append("narration_perspective", form.narration_perspective?.value || "third_person");
-  fd.append("narrator_voice", form.narrator_voice?.value || "voice_expressive");
-  fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
-  fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "middle");
-  fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");
-  fd.append("source_audio", form.source_audio.value);
-  fd.append("source_volume", form.source_volume.value);
-  fd.append("keep_vocals", form.source_audio.value === "vocals");
-  fd.append("enable_asr", form.enable_asr.checked);
-  fd.append("enable_safety_audit", form.enable_safety_audit?.checked || false);
-  fd.append("mask_enabled", form.mask_enabled.checked);
-  for (const k of ["mask_x", "mask_y", "mask_w", "mask_h"]) fd.append(k, form[k].value);
-  fd.append("dedupe_enabled", form.dedupe_enabled.checked);
-  fd.append("dedupe_frame_sample", form.dedupe_frame_sample.value);
-  fd.append("dedupe_mirror", form.dedupe_mirror.checked);
-  fd.append("dedupe_zoom", form.dedupe_zoom.value);
-  fd.append("dedupe_brightness", form.dedupe_brightness.value);
-  fd.append("dedupe_contrast", form.dedupe_contrast.value);
-  fd.append("dedupe_saturation", form.dedupe_saturation.value);
-  fd.append("dedupe_effect", form.dedupe_effect.value);
-  fd.append("overlay_enabled", form.overlay_enabled.checked);
-  for (const k of ["overlay_x", "overlay_y", "overlay_w", "overlay_h", "overlay_opacity"]) fd.append(k, form[k].value);
-  const textOverlayContent = form.text_overlay_content.value.trim();
-  fd.append("text_overlay_enabled", form.text_overlay_enabled.checked || !!textOverlayContent);
-  fd.append("text_overlay_content", textOverlayContent);
-  fd.append("text_overlay_x", form.text_overlay_x.value);
-  fd.append("text_overlay_y", form.text_overlay_y.value);
-  fd.append("text_overlay_size", form.text_overlay_size.value);
-  fd.append("text_overlay_opacity", form.text_overlay_opacity.value);
-
   try {
+    const fd = new FormData();
+    const videosToUpload = orderedVideoFiles.length ? orderedVideoFiles : Array.from(form.videos.files);
+    for (const f of videosToUpload) fd.append("videos", f);
+    const bgmSource = selectedBgmSource();
+    fd.append("bgm_source", bgmSource);
+    fd.append("bgm_library_id", bgmSource === "library" ? (form.bgm_library_id?.value || "") : "");
+    if (bgmSource === "library") {
+      const track = currentBgmTrack();
+      if (!track?.available) {
+        throw new Error("当前系统 BGM 尚未放入本地文件，请换一首或选择自己上传 BGM。");
+      }
+    }
+    if (bgmSource === "upload" && form.bgm.files[0]) fd.append("bgm", form.bgm.files[0]);
+    if (form.outro.files[0]) fd.append("outro", form.outro.files[0]);
+    if (form.dedupe_overlay.files[0]) fd.append("dedupe_overlay", form.dedupe_overlay.files[0]);
+    fd.append("mode", currentMode());
+    fd.append("target_duration", form.target_duration.value);
+    fd.append("orientation", form.orientation.value);
+    fd.append("bgm_volume", form.bgm_volume.value);
+    fd.append("voice_volume", form.voice_volume.value);
+    fd.append("subtitle_language", form.subtitle_language?.value || "en");
+    fd.append("audio_language", form.audio_language?.value || "zh");
+    fd.append("target_narration_language", form.target_narration_language?.value || "en-US");
+    fd.append("narration_style", form.narration_style?.value || "suspense");
+    fd.append("narration_perspective", form.narration_perspective?.value || "third_person");
+    fd.append("narrator_voice", form.narrator_voice?.value || "voice_expressive");
+    fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
+    fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "middle");
+    fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");
+    fd.append("source_audio", form.source_audio.value);
+    fd.append("source_volume", form.source_volume.value);
+    fd.append("keep_vocals", form.source_audio.value === "vocals");
+    fd.append("enable_asr", form.enable_asr.checked);
+    fd.append("enable_safety_audit", form.enable_safety_audit?.checked || false);
+    fd.append("mask_enabled", form.mask_enabled.checked);
+    for (const k of ["mask_x", "mask_y", "mask_w", "mask_h"]) fd.append(k, form[k].value);
+    fd.append("dedupe_enabled", form.dedupe_enabled.checked);
+    fd.append("dedupe_frame_sample", form.dedupe_frame_sample.value);
+    fd.append("dedupe_mirror", form.dedupe_mirror.checked);
+    fd.append("dedupe_zoom", form.dedupe_zoom.value);
+    fd.append("dedupe_brightness", form.dedupe_brightness.value);
+    fd.append("dedupe_contrast", form.dedupe_contrast.value);
+    fd.append("dedupe_saturation", form.dedupe_saturation.value);
+    fd.append("dedupe_effect", form.dedupe_effect.value);
+    fd.append("overlay_enabled", form.overlay_enabled.checked);
+    for (const k of ["overlay_x", "overlay_y", "overlay_w", "overlay_h", "overlay_opacity"]) fd.append(k, form[k].value);
+    const textOverlayContent = form.text_overlay_content.value.trim();
+    fd.append("text_overlay_enabled", form.text_overlay_enabled.checked || !!textOverlayContent);
+    fd.append("text_overlay_content", textOverlayContent);
+    fd.append("text_overlay_x", form.text_overlay_x.value);
+    fd.append("text_overlay_y", form.text_overlay_y.value);
+    fd.append("text_overlay_size", form.text_overlay_size.value);
+    fd.append("text_overlay_opacity", form.text_overlay_opacity.value);
+
     const resp = await apiFetch("/api/jobs", { method: "POST", body: fd });
     if (!resp.ok) throw new Error((await resp.json()).detail || resp.statusText);
     const { id, credits } = await resp.json();
