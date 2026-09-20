@@ -2585,6 +2585,11 @@ body {
   display: grid;
   gap: 4px;
 }
+.feature-toggle-row > select {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 50%;
+}
 .feature-toggle-row strong {
   color: #eef1f5;
   font-size: 14px;

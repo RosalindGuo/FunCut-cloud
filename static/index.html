@@ -157,10 +157,29 @@
               </select>
             </label>
           </div>
+          <div class="audio-settings-panel" id="audio-settings-panel">
+            <div class="audio-settings-head">
+              <strong>音频设置</strong>
+              <span>先选择原视频声音，再按需添加背景音乐</span>
+            </div>
+            <label class="feature-toggle-row">
+              <span><strong>原视频音频</strong><small id="source-audio-hint">保留原视频中的对白、配乐和音效。</small></span>
+              <select name="source_audio">
+                <option value="original">保留完整原声</option>
+                <option value="vocals">仅保留人声</option>
+                <option value="none">关闭原声</option>
+              </select>
+            </label>
+            <div class="row audio-level-row">
+              <label id="source-volume-control">原声音轨音量
+                <input type="range" name="source_volume" value="1.0" min="0" max="2" step="0.1">
+                <output id="source-volume-value">1.0</output>
+              </label>
+            </div>
           <div class="bgm-picker">
             <div class="bgm-picker-head">
               <div>
-                <span id="bgm-label">背景配乐（可选，不卡点）</span>
+                <span id="bgm-label">新增背景音乐（BGM，可选）</span>
                 <small>可使用系统曲库，也可上传自己的 BGM。</small>
               </div>
               <div class="bgm-source-tabs">
@@ -191,18 +210,15 @@
             <div id="bgm-upload-panel" style="display:none">
               <input type="file" name="bgm" accept="audio/*">
             </div>
-          </div>
-          <div class="audio-settings-panel" id="audio-settings-panel">
-            <div class="audio-settings-head">
-              <strong>音频设置</strong>
-              <span>调整配乐与原声的音量比例</span>
-            </div>
             <div class="row audio-level-row">
               <label data-audio-control="bgm">BGM 音量
                 <input type="range" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
                 <output id="bgm-volume-value">0.6</output>
               </label>
-              <label>人声音量
+            </div>
+          </div>
+            <div class="row audio-level-row">
+              <label id="narration-volume-control">解说音量
                 <input type="range" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
                 <output id="voice-volume-value">1.0</output>
               </label>
@@ -314,10 +330,6 @@
           </div>
 
           <div class="feature-toggle-list">
-            <label class="feature-toggle-row">
-              <span><strong>保留人声对白</strong><small>云端分离原声与背景音乐，处理时间较长</small></span>
-              <input type="checkbox" name="keep_vocals">
-            </label>
             <label class="feature-toggle-row" id="asr-row">
               <span><strong>剧情识别</strong><small>识别字幕内容，用于理解原片剧情</small></span>
               <input type="checkbox" name="enable_asr">

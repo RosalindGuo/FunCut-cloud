@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from .. import ffmpeg_util, jobstore
+from ..audio_options import source_audio_mode
 
 def _x264_args() -> list[str]:
     if os.environ.get("CLIPFLOW_RENDER_PROFILE", "").strip().lower() in {"railway", "cloud", "low_resource"} or os.environ.get("RAILWAY_ENVIRONMENT"):
@@ -390,12 +391,11 @@ def run(job: dict, jdir: Path) -> None:
     src_vocals = {m["path"]: vocals_map.get(str(i))
                   for i, m in enumerate(job["media"]) if vocals_map.get(str(i))}
     src_has_audio = {m["path"]: m["has_audio"] for m in job["media"]}
-    if opts.get("keep_vocals") and src_vocals:
-        audio_mode = "vocals"
-    elif script.get("mode") in {"plot", "concat"}:
-        audio_mode = "original"
-    else:
-        audio_mode = "none"
+    audio_mode = source_audio_mode({**opts, "mode": script.get("mode")})
+    if audio_mode == "vocals":
+        missing = [src for src, has_audio in src_has_audio.items() if has_audio and not src_vocals.get(src)]
+        if missing:
+            raise RuntimeError("仅保留人声需要先完成人声分离，请重新生成任务")
     with_audio = audio_mode != "none"
 
     # 1) 逐段裁剪编码
@@ -460,6 +460,7 @@ def run(job: dict, jdir: Path) -> None:
     duration = script["total_duration"]
     bgm_vol = float(opts.get("bgm_volume", 0.6))
     voice_vol = float(opts.get("voice_volume", 1.0))
+    source_vol = float(opts.get("source_volume", opts.get("voice_volume", 1.0)))
     fade_start = max(0.0, duration - 2.0)
 
     def export(args: list[str], desc: str) -> None:
@@ -469,13 +470,31 @@ def run(job: dict, jdir: Path) -> None:
         ffmpeg_util.run(args, desc=desc)
 
     narration_audio = script.get("narration_audio")
-    if narration_audio and script.get("bgm"):
+    if narration_audio and with_audio:
+        # Source dialogue sits beneath the generated narration. Source gain is
+        # independent from narration gain; no source normalization changes balance.
+        mix = (
+            f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[na];"
+            f"[0:a]volume={source_vol * 0.25}[sa];"
+        )
+        args = ["-i", str(timeline), "-i", str(jdir / narration_audio)]
+        streams = "[na][sa]"
+        count = 2
+        if script.get("bgm"):
+            args += ["-stream_loop", "-1", "-i", str(jdir / script["bgm"])]
+            mix += f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
+            streams += "[ba]"
+            count = 3
+        mix += f"{streams}amix=inputs={count}:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
+        export(args + ["-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
+                       "-c:v", "copy", *AAC, "-shortest", str(final)], desc="解说与原声音轨混音导出")
+    elif narration_audio and script.get("bgm"):
         # Normalize before applying user controls so the selected volume
         # multiplier remains audible in the final mix.
         mix = (
             f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol}[na];"
             f"[2:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
+            "[na][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
         )
         export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
@@ -488,31 +507,15 @@ def run(job: dict, jdir: Path) -> None:
         export(
             ["-i", str(timeline), "-i", str(jdir / narration_audio),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.891",
+             "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={voice_vol},alimiter=limit=0.891:level=false",
              *AAC, "-shortest", str(final)],
             desc="解说响度优化导出",
         )
-    elif script.get("bgm") and with_audio and script.get("mode") == "plot":
-        # Plot/highlight mix: gently control dialogue dynamics, keep BGM stable,
-        # and leave 1 dB of true-peak headroom in the final output.
-        mix = (
-            f"[0:a]acompressor=threshold=-24dB:ratio=2:attack=20:release=250:makeup=1.2,"
-            f"loudnorm=I=-16:TP=-1.5:LRA=8,volume={voice_vol}[va];"
-            f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
-        )
-        export(
-            ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
-             "-filter_complex", mix, "-map", "0:v", "-map", "[aout]",
-             "-c:v", "copy", *AAC, "-shortest", str(final)],
-            desc="高光剧情响度优化混音导出",
-        )
     elif script.get("bgm") and with_audio:
         mix = (
-            f"[0:a]acompressor=threshold=-24dB:ratio=2:attack=20:release=250:makeup=1.2,"
-            f"loudnorm=I=-16:TP=-1.5:LRA=8,volume={voice_vol}[va];"
+            f"[0:a]volume={source_vol}[va];"
             f"[1:a]loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},afade=t=out:st={fade_start:.2f}:d=2[ba];"
-            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
+            "[va][ba]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:level=false[aout]"
         )
         export(
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
@@ -525,14 +528,15 @@ def run(job: dict, jdir: Path) -> None:
             ["-i", str(timeline), "-stream_loop", "-1", "-i", str(jdir / script["bgm"]),
              "-map", "0:v", "-map", "1:a", "-c:v", "copy",
              "-af", f"loudnorm=I=-22:TP=-2:LRA=14,volume={bgm_vol},"
-                    f"afade=t=out:st={fade_start:.2f}:d=2,alimiter=limit=0.891",
+                    f"afade=t=out:st={fade_start:.2f}:d=2,alimiter=limit=0.891:level=false",
              *AAC, "-shortest", str(final)],
             desc="混入 BGM 导出",
         )
     else:
         if with_audio:
             export(
-                ["-i", str(timeline), "-map", "0:v", "-map", "0:a", "-c:v", "copy", *AAC, str(final)],
+                ["-i", str(timeline), "-map", "0:v", "-map", "0:a", "-c:v", "copy",
+                 "-af", f"volume={source_vol}", *AAC, str(final)],
                 desc="导出成品",
             )
         else:

@@ -294,7 +294,7 @@ function updateLaunchSummary() {
       ? "本地上传"
       : (currentBgmTrack()?.title || "系统曲库");
   const enhancements = [];
-  if (form.keep_vocals?.checked) enhancements.push("保留人声");
+  enhancements.push(({original: "保留完整原声", vocals: "仅保留人声", none: "关闭原声"})[form.source_audio.value]);
   if (form.mask_enabled?.checked) enhancements.push("字幕遮盖");
   if (form.enable_safety_audit?.checked) enhancements.push("发布安全审核");
   if (form.dedupe_enabled?.checked) enhancements.push("去重");
@@ -567,13 +567,19 @@ function applyMode() {
   const mode = currentMode();
   const plot = mode === "plot";
   const narration = mode === "narration";
+  const audioSelect = $("#job-form").source_audio;
+  if (audioSelect.dataset.mode !== mode && audioSelect.dataset.userSelected !== "true") {
+    audioSelect.value = (mode === "plot" || mode === "concat") ? "original" : "none";
+    audioSelect.dataset.mode = mode;
+  }
+  updateSourceAudio();
   const concat = mode === "concat";
   const modeCopy = MODE_COPY[mode] || MODE_COPY.plot;
   $("#create-card").dataset.mode = mode;
   $("#mode-summary-title").textContent = modeCopy.title;
   $("#mode-summary-copy").textContent = modeCopy.copy;
   $("#mode-summary-tags").innerHTML = modeCopy.tags.map((tag) => `<span>${tag}</span>`).join("");
-  $("#bgm-label").textContent = plot ? "背景配乐（可选，不卡点）" : "背景音乐（卡点依据，可选）";
+  $("#bgm-label").textContent = plot ? "新增背景音乐（BGM，可选）" : "新增背景音乐（BGM，卡点依据，可选）";
   $("#outro-row").style.display = "";
   $("#asr-row").style.display = (plot || narration || concat) ? "none" : "";
   $("#narration-options").style.display = narration ? "grid" : "none";
@@ -586,12 +592,12 @@ function applyMode() {
   }
   if (narration) {
     $("#plot-hint").textContent = "短剧解说：优先读取画面字幕生成解说文案，再生成配音并按解说节奏剪辑。";
-    $("#bgm-label").textContent = "背景配乐（可选，作为解说铺底）";
+    $("#bgm-label").textContent = "新增背景音乐（BGM，可选，作为解说铺底）";
   } else if (plot) {
-    $("#plot-hint").textContent = "剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。";
+    $("#plot-hint").textContent = "高光剧情混剪：自动筛选剧情，原视频音频和新增 BGM 可分别设置。";
   } else if (concat) {
     $("#plot-hint").textContent = "拼接模式：按上传顺序保留完整剧情，仅裁去高置信度无效片尾，并自动开启去重设置。";
-    $("#bgm-label").textContent = "背景配乐（可选，作为原声铺底）";
+    $("#bgm-label").textContent = "新增背景音乐（BGM，可选）";
   } else {
     $("#plot-hint").textContent = "卡点模式：识别 BGM 节拍并自动匹配高光镜头，适合节奏向混剪。";
   }
@@ -625,7 +631,21 @@ $("#job-form").orientation?.addEventListener("change", () => {
 });
 $("#job-form").target_duration?.addEventListener("input", updateBillingPreview);
 $("#job-form").narration_style?.addEventListener("change", applyBgmRecommendation);
-$("#job-form").keep_vocals?.addEventListener("change", updateLaunchSummary);
+function updateSourceAudio() {
+  const form = $("#job-form");
+  const selected = form.source_audio.value;
+  const narration = currentMode() === "narration";
+  const descriptions = {
+    original: "保留原视频中的对白、配乐和音效。",
+    vocals: "分离并保留人声，尽量去除原配乐和音效；需要额外处理。",
+    none: "不使用原视频音轨；新增 BGM 和解说配音不受影响。",
+  };
+  $("#source-audio-hint").textContent = descriptions[selected] +
+    (narration && selected !== "none" ? " 解说模式下原声音轨按所选音量的25%铺底，避免盖过解说。" : "");
+  $("#source-volume-control").style.display = selected === "none" ? "none" : "";
+  $("#narration-volume-control").style.display = narration ? "" : "none";
+}
+$("#job-form").source_audio.addEventListener("change", () => { $("#job-form").source_audio.dataset.userSelected = "true"; updateSourceAudio(); updateLaunchSummary(); });
 $("#safety-audit-toggle")?.addEventListener("change", (event) => {
   $("#safety-audit-card")?.classList.toggle("is-disabled", !event.target.checked);
   if ($("#safety-audit-state")) $("#safety-audit-state").textContent = event.target.checked ? "已开启" : "已关闭";
@@ -720,6 +740,7 @@ function renderBgmCategories() {
 function applyBgmRecommendation() {
   const select = $("#bgm-category");
   if (!select || !select.options.length) return;
+  if (select.dataset.userSelected === "true") { updateBgmSourcePanels(); return; }
   const wanted = recommendedBgmCategory();
   if ([...select.options].some((opt) => opt.value === wanted)) select.value = wanted;
   renderBgmTracks();
@@ -758,6 +779,7 @@ function renderBgmTracks() {
 function selectBgmTrack(trackId) {
   const select = $("#bgm-track");
   if (!select || ![...select.options].some((option) => option.value === trackId)) return;
+  $("#bgm-category").dataset.userSelected = "true";
   select.value = trackId;
   for (const card of document.querySelectorAll("[data-bgm-track]")) {
     const selected = card.dataset.bgmTrack === trackId;
@@ -809,7 +831,10 @@ function updateBgmSourcePanels() {
 for (const radio of document.querySelectorAll('input[name="bgm_source_choice"]')) {
   radio.addEventListener("change", updateBgmSourcePanels);
 }
-$("#bgm-category")?.addEventListener("change", renderBgmTracks);
+$("#bgm-category")?.addEventListener("change", () => {
+  $("#bgm-category").dataset.userSelected = "true";
+  renderBgmTracks();
+});
 $("#bgm-track-list")?.addEventListener("click", (event) => {
   const card = event.target.closest("[data-bgm-track]");
   if (card) selectBgmTrack(card.dataset.bgmTrack);
@@ -937,7 +962,7 @@ $("#job-form").outro?.addEventListener("change", (event) => {
   $("#outro-upload-label").textContent = file ? file.name : "添加片尾贴片（可选）";
   updateLaunchSummary();
 });
-for (const [name, outputId] of [["bgm_volume", "#bgm-volume-value"], ["voice_volume", "#voice-volume-value"]]) {
+for (const [name, outputId] of [["bgm_volume", "#bgm-volume-value"], ["voice_volume", "#voice-volume-value"], ["source_volume", "#source-volume-value"]]) {
   const input = $("#job-form")[name];
   input?.addEventListener("input", () => { $(outputId).textContent = input.value; });
 }
@@ -1223,7 +1248,9 @@ $("#job-form").addEventListener("submit", async (e) => {
   fd.append("generate_narration_subtitles", form.generate_narration_subtitles?.value !== "false");
   fd.append("narration_subtitle_position", form.narration_subtitle_position?.value || "middle");
   fd.append("narration_subtitle_size", form.narration_subtitle_size?.value || "medium");
-  fd.append("keep_vocals", form.keep_vocals.checked);
+  fd.append("source_audio", form.source_audio.value);
+  fd.append("source_volume", form.source_volume.value);
+  fd.append("keep_vocals", form.source_audio.value === "vocals");
   fd.append("enable_asr", form.enable_asr.checked);
   fd.append("enable_safety_audit", form.enable_safety_audit?.checked || false);
   fd.append("mask_enabled", form.mask_enabled.checked);
@@ -1388,6 +1415,9 @@ function userStageGroups(job) {
     ],
   };
   const groups = defs[mode] || defs.beat;
+  if (keepVocals && !groups.some(group => group.stages.includes("separate"))) {
+    groups[0].stages.push("separate");
+  }
   const aggregated = groups.map((group) => aggregateUserStage(job, group));
   if (job.status === "failed") {
     const failedIndex = aggregated.findIndex((group) => group.status === "failed");

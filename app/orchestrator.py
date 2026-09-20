@@ -10,6 +10,7 @@ import traceback
 
 from . import credits, jobstore
 from .config import settings
+from .audio_options import source_audio_mode
 from .stages import (audio_prep, beats, highlights, narration_script,
                      plot_analysis, probe, render, script, separate,
                      safety_audit, subtitles, tail_analysis, tts)
@@ -91,7 +92,7 @@ def _run_job(job_id: str) -> None:
             jobstore.set_stage(job, stage_name, "skipped", "仅剧集智能拼接模式使用")
             continue
         if mode == "concat" and stage_name in (
-            "audio_prep", "separate", "highlights", "beats", "subtitles",
+            "audio_prep", "highlights", "beats", "subtitles",
             "plot_analysis", "narration_script", "tts",
         ):
             jobstore.set_stage(job, stage_name, "skipped", "剧集智能拼接模式不需要")
@@ -125,9 +126,9 @@ def _run_job(job_id: str) -> None:
         if stage_name == "safety_audit" and not job["options"].get("enable_safety_audit"):
             jobstore.set_stage(job, stage_name, "skipped", "未启用")
             continue
-        # 未开启人声保留或未配置 token 时跳过人声分离
+        # 只有“仅保留人声”需要调用人声分离服务。
         if stage_name == "separate":
-            if not job["options"].get("keep_vocals"):
+            if source_audio_mode(job["options"]) != "vocals":
                 jobstore.set_stage(job, stage_name, "skipped", "未启用")
                 continue
         jobstore.set_stage(job, stage_name, "running")
@@ -166,14 +167,14 @@ def _friendly_error(stage_name: str, message: str) -> str:
         return "移除风险画面后，没有足够的完整片段可以拼接，请增加其他素材后重试，积分已退回。"
     if "安全筛选后无法组成完整剧情" in message:
         return "移除风险画面后，系统尝试重新选段仍未能组成要求时长的完整视频。请增加其他剧情素材或缩短目标时长后重试，积分已退回。"
-    if "剧情有效时长不足" in message or "剪辑脚本有效时长不足" in message:
+    if any(marker in message for marker in ("剧情有效时长不足", "剪辑脚本有效时长不足", "total selected duration is too short")):
         return "系统未能选出足够的连贯剧情来达到目标时长，请增加素材或缩短目标时长后重试，积分已退回。"
     if stage_name == "separate" and (
         "system/operator/operator_id" in text or "朱雀音频调用身份缺少" in message
     ):
-        return "人声分离服务配置异常，请联系管理员处理，或关闭“保留人声对话”后继续生成。"
+        return "人声分离服务配置异常，请联系管理员处理，或将“原视频音频”改为“保留完整原声”或“关闭原声”后继续生成。"
     if "不支持的任务类型: 15" in message:
-        return "人声分离服务暂不可用，请关闭“保留人声对话”后继续生成，或联系管理员处理。"
+        return "人声分离服务暂不可用，请将“原视频音频”改为“保留完整原声”或“关闭原声”后继续生成，或联系管理员处理。"
     if "安全限制" in message or "data_inspection_failed" in text or "inappropriate content" in text:
         return "素材剧情内容触发安全限制，系统已尝试安全改写但仍未生成成功，请更换素材或减少敏感片段后重试。"
     if stage_name == "subtitles" and ("多次尝试仍失败" in message or "connection reset" in text or "connection aborted" in text):

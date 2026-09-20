@@ -220,6 +220,8 @@ async def create_job(
     orientation: str = Form("landscape"),
     enable_asr: bool = Form(False),
     keep_vocals: bool = Form(False),
+    source_audio: str = Form(""),
+    source_volume: float | None = Form(None),
     enable_safety_audit: bool = Form(True),
     mask_enabled: bool = Form(False),
     mask_x: float = Form(10), mask_y: float = Form(78),
@@ -266,6 +268,8 @@ async def create_job(
         if sum(known_sizes) > MAX_TOTAL_UPLOAD_MB:
             raise HTTPException(400, f"单次上传总大小超过 {MAX_TOTAL_UPLOAD_MB}MB，请减少素材数量后重试")
     mode = mode if mode in ("beat", "plot", "narration", "concat") else "beat"
+    if source_audio not in ("", "original", "vocals", "none"):
+        raise HTTPException(400, "请选择有效的原视频音频选项")
     if mode in ("plot", "narration"):
         if not _asr_ready():
             raise HTTPException(400, "剧情混剪需要配置字幕识别服务")
@@ -297,7 +301,9 @@ async def create_job(
         "target_duration": max(5.0, min(target_duration, 600.0)),
         "orientation": orientation if orientation in ("landscape", "portrait") else "landscape",
         "enable_asr": enable_asr or mode in ("plot", "narration"),
-        "keep_vocals": keep_vocals,
+        "keep_vocals": source_audio == "vocals" if source_audio else keep_vocals,
+        "source_audio": source_audio,
+        "source_volume": max(0.0, min(source_volume if source_volume is not None else voice_volume, 2.0)),
         "enable_safety_audit": enable_safety_audit,
         "safety_platform": "general",
         "safety_standard": "community",
@@ -369,7 +375,7 @@ async def create_job(
             shutil.copyfileobj(up.file, f)
         job["inputs"]["videos"].append(f"input/{dst.name}")
 
-    if bgm and bgm.filename:
+    if options["bgm_source"] == "upload" and bgm and bgm.filename:
         ext = Path(bgm.filename).suffix.lower()
         if ext not in ALLOWED_AUDIO:
             raise HTTPException(400, f"不支持的音频格式: {bgm.filename}")
