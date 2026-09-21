@@ -1,5 +1,6 @@
 """Client for the company Zhuque AI gateway."""
 import logging
+import json
 import time
 import uuid
 from collections.abc import Callable
@@ -24,6 +25,19 @@ class ZhuqueConfigError(RuntimeError):
 def _raw_task_failure(payload: dict, *, task_no: str = "", client_request_id: str = "") -> RuntimeError:
     data = payload.get("data") or {}
     detail = data.get("msg") or data.get("message") or payload.get("msg") or "unknown"
+    result = data.get("result") or payload.get("result") or {}
+    reason = result.get("reason") if isinstance(result, dict) else None
+    if isinstance(reason, str):
+        try:
+            reason = json.loads(reason)
+        except (ValueError, TypeError):
+            reason = None
+    if isinstance(reason, dict):
+        choices = reason.get("choices") or []
+        finishes = [str(c.get("finish_reason")) for c in choices
+                    if isinstance(c, dict) and c.get("finish_reason")]
+        if finishes:
+            detail = "provider_finish_reason=" + ",".join(finishes)
     resolved_task_no = str(task_no or data.get("task_no") or payload.get("task_no") or "-")
     trace = str(data.get("request_id") or payload.get("request_id") or "-")
     return RuntimeError(
@@ -313,7 +327,7 @@ def _poll_task(task_no: str) -> dict:
                 raise RuntimeError(f"Zhuque task succeeded but returned no text: {payload}")
             return parse_json_object(text)
         if status == 3:
-            raise RuntimeError(f"Zhuque task failed: {payload.get('msg') or data}")
+            raise _raw_task_failure(payload, task_no=task_no)
         time.sleep(max(0.5, zq.poll_interval))
     raise RuntimeError(f"Zhuque task timed out: {task_no}, last={last_payload}")
 

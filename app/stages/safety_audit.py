@@ -9,10 +9,13 @@ from ..config import settings
 from . import zhuque_client
 
 SAMPLE_INTERVAL_SECONDS = 2.0
-CONTACT_SHEET_FRAMES = 12
+CONTACT_SHEET_FRAMES = 4
+# Preserve the previous sampling budget while using single-row contact sheets.
+SAMPLING_BUDGET_SHEETS = 24
+SAMPLING_BUDGET_FRAMES = 12
 BLOCK_PADDING_SECONDS = 0.75
 MIN_SAFE_FRAGMENT = 0.6
-MAX_CONTACT_SHEETS = 24
+MAX_CONTACT_SHEETS = 72
 MAX_IMAGES_PER_REQUEST = 8
 
 CATEGORIES = {
@@ -68,13 +71,13 @@ Rules:
 
 
 def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict], float]:
-    out_dir = jdir / "work" / "safety_frames"
+    out_dir = jdir / "work" / "safety_frames_v2"
     out_dir.mkdir(parents=True, exist_ok=True)
     sheets: list[Path] = []
     manifest: list[dict] = []
     media_items = job.get("media") or []
     total_duration = sum(float(media.get("duration") or 0) for media in media_items)
-    usable_tiles = max(CONTACT_SHEET_FRAMES, (MAX_CONTACT_SHEETS - min(len(media_items), MAX_CONTACT_SHEETS - 1)) * CONTACT_SHEET_FRAMES)
+    usable_tiles = max(SAMPLING_BUDGET_FRAMES, (SAMPLING_BUDGET_SHEETS - min(len(media_items), SAMPLING_BUDGET_SHEETS - 1)) * SAMPLING_BUDGET_FRAMES)
     sample_interval = max(SAMPLE_INTERVAL_SECONDS, total_duration / usable_tiles if total_duration else SAMPLE_INTERVAL_SECONDS)
     for video_index, media in enumerate(media_items):
         duration = float(media.get("duration") or 0)
@@ -82,7 +85,7 @@ def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict],
             continue
         remaining = MAX_CONTACT_SHEETS - len(sheets)
         if remaining <= 0:
-            break
+            raise RuntimeError("审核抽帧数量超出限制，未覆盖全部素材")
         expected_frames = max(1, math.ceil(duration / sample_interval))
         expected_sheets = min(remaining, math.ceil(expected_frames / CONTACT_SHEET_FRAMES))
         pattern = out_dir / f"video_{video_index}_sheet_%03d.jpg"
@@ -90,7 +93,7 @@ def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict],
             f"fps=1/{sample_interval},"
             "scale=320:180:force_original_aspect_ratio=decrease,"
             "pad=320:180:(ow-iw)/2:(oh-ih)/2:black,"
-            f"tile=4x3:nb_frames={CONTACT_SHEET_FRAMES}:padding=4:margin=4"
+            f"tile=4x1:nb_frames={CONTACT_SHEET_FRAMES}:padding=4:margin=4"
         )
         ffmpeg_util.run([
             "-i", str(jdir / media["path"]), "-vf", vf,
@@ -172,7 +175,9 @@ def run(job: dict, jdir: Path) -> None:
         request_count = 0
         for batch_start in range(0, len(urls), MAX_IMAGES_PER_REQUEST):
             batch_urls = urls[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
-            batch_manifest = manifest[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
+            batch_manifest = [dict(item, image=index) for index, item in enumerate(
+                manifest[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
+            )]
             prompt = AUDIT_PROMPT.format(
                 platform=job["options"].get("safety_platform", "youtube"),
                 standard=job["options"].get("safety_standard", "community"),
@@ -190,6 +195,8 @@ def run(job: dict, jdir: Path) -> None:
                 images=batch_urls,
             )
             request_count += 1
+            if not isinstance(result, dict) or not isinstance(result.get("items"), list):
+                raise RuntimeError("发布安全审核返回无效结果，未完成审核")
             if result.get("summary"):
                 combined["summary"] = "；".join(filter(None, [combined["summary"], str(result["summary"])]))
             combined["items"].extend(result.get("items") or [])

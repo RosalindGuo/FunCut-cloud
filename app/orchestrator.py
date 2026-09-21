@@ -160,6 +160,8 @@ def _run_job(job_id: str) -> None:
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "prohibited_content" in text:
+        return "审核模型因内容限制拒绝处理送审画面，未生成审核结论。请联系管理员复核或调整素材后重试。"
     if "narration is too short" in text or "narration is too long" in text:
         return "解说文案长度与目标时长不匹配，自动修改后仍未达标。请重试或调整目标时长。"
     if "成片安全复查未通过" in message:
