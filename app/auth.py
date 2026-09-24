@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import secrets
 import sqlite3
+from contextlib import contextmanager
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -25,11 +26,16 @@ class CurrentUser:
     role: str = "user"
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect():
     settings.storage_root.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
