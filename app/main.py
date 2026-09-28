@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth, bgm_library, credits, jobstore, orchestrator, temp_media
 from .config import ROOT, settings
+from . import call_records
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -479,7 +480,17 @@ def get_job(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)
     if job is None:
         raise HTTPException(404, "任务不存在")
     auth.require_job_access(job_id, user)
+    trace = call_records.read(jobstore.job_dir(job_id))
+    job["zhuque_tracking"] = {key: trace[key] for key in ("tracking_status", "task_ids", "unresolved_submissions")}
     return job
+
+
+@app.get("/api/admin/jobs/{job_id}/zhuque-calls")
+def admin_zhuque_calls(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    if jobstore.load(job_id) is None:
+        raise HTTPException(404, "任务不存在")
+    return call_records.read(jobstore.job_dir(job_id))
 
 
 @app.post("/api/jobs/{job_id}/retry")

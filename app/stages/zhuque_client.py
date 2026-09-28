@@ -8,6 +8,7 @@ from collections.abc import Callable
 import requests
 
 from ..config import settings
+from .. import call_records
 from .llm_json import parse_json_object
 
 
@@ -16,6 +17,10 @@ from .llm_json import parse_json_object
 HTTP = requests.Session()
 HTTP.trust_env = False
 logger = logging.getLogger("clipflow.zhuque")
+
+
+def _recorded_post(url, **kwargs):
+    return call_records.post(HTTP, url, **kwargs)
 
 
 class ZhuqueConfigError(RuntimeError):
@@ -57,7 +62,7 @@ def _submit_task(path: str, payload: dict, label: str):
 
     for attempt in range(1, attempts + 1):
         try:
-            response = HTTP.post(
+            response = _recorded_post(
                 f"{zq.base_url}{path}",
                 headers=_headers(),
                 json=payload,
@@ -308,7 +313,7 @@ def _poll_task(task_no: str) -> dict:
     deadline = time.time() + zq.timeout
     last_payload = {}
     while time.time() < deadline:
-        resp = HTTP.post(
+        resp = _recorded_post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},
@@ -345,7 +350,7 @@ def _poll_raw_task(
     while time.time() < deadline:
         remaining = max(1.0, deadline - time.time())
         try:
-            resp = HTTP.post(
+            resp = _recorded_post(
                 f"{zq.base_url}/ai/v1/queryTask",
                 headers={**_headers(include_gateway_auth=False), "Connection": "close"},
                 json={"task_no": task_no},
@@ -400,7 +405,7 @@ def process_audio(url: str, client_request_id: str, audio_type: int = 1, contain
         "client_request_id": client_request_id,
         "region": 1,
     }
-    resp = HTTP.post(
+    resp = _recorded_post(
         f"{zq.base_url}/api/v1/processAudio",
         headers=_headers(),
         json=payload,
@@ -429,7 +434,7 @@ def _poll_audio_task(task_no: str) -> list[str]:
     deadline = time.time() + zq.timeout
     last_payload = {}
     while time.time() < deadline:
-        resp = HTTP.post(
+        resp = _recorded_post(
             f"{zq.base_url}/ai/v1/queryTask",
             headers=_headers(include_gateway_auth=False),
             json={"task_no": task_no},

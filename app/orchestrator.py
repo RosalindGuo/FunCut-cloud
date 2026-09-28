@@ -10,6 +10,7 @@ import traceback
 
 from . import credits, jobstore
 from .config import settings
+from . import call_records
 from .audio_options import source_audio_mode
 from .stages import (audio_prep, beats, highlights, narration_script,
                      plot_analysis, probe, render, script, separate,
@@ -137,7 +138,8 @@ def _run_job(job_id: str) -> None:
         jobstore.set_stage(job, stage_name, "running")
         logger.info("[%s] 阶段开始: %s", job_id, stage_name)
         try:
-            func(job, jdir)
+            with call_records.stage_context(job_id, stage_name, jdir):
+                func(job, jdir)
         except Exception as exc:
             msg = str(exc)
             logger.error("[%s] 阶段失败 %s: %s\n%s", job_id, stage_name, msg, traceback.format_exc())

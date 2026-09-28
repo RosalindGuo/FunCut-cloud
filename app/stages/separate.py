@@ -1,3 +1,4 @@
+from contextvars import copy_context
 """Optional vocal separation stage.
 
 The default provider is Aliyun IMS MusicDemix. In the 8001 test build we can
@@ -198,7 +199,7 @@ def run(job: dict, jdir: Path) -> None:
         pool = ThreadPoolExecutor(max_workers=workers)
         failed = False
         try:
-            futures = {pool.submit(process_one, i, media): i for i, media in with_audio}
+            futures = {pool.submit(copy_context().run, process_one, i, media): i for i, media in with_audio}
             for future in as_completed(futures):
                 video_index = futures[future]
                 try:
