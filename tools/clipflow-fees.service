@@ -1,0 +1,21 @@
+[Unit]
+Description=FunCut Zhuque fee copy receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/clipflow
+EnvironmentFile=/opt/clipflow/.fee-mq.env
+ExecStart=/opt/clipflow/.venv/bin/python -m app.fee_consumer
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=35
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/clipflow/storage
+
+[Install]
+WantedBy=multi-user.target

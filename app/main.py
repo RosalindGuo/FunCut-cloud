@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import auth, bgm_library, credits, jobstore, orchestrator, temp_media
 from .config import ROOT, settings
-from . import call_records
+from . import call_records, fee_ledger
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -491,6 +491,20 @@ def admin_zhuque_calls(job_id: str, user: auth.CurrentUser = Depends(auth.get_cu
     if jobstore.load(job_id) is None:
         raise HTTPException(404, "任务不存在")
     return call_records.read(jobstore.job_dir(job_id))
+
+
+@app.get("/api/admin/zhuque-fees/status")
+def admin_zhuque_fee_status(user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    return fee_ledger.status()
+
+
+@app.get("/api/admin/jobs/{job_id}/zhuque-fees")
+def admin_zhuque_fees(job_id: str, user: auth.CurrentUser = Depends(auth.get_current_user)):
+    auth.require_admin(user)
+    if jobstore.load(job_id) is None:
+        raise HTTPException(404, "任务不存在")
+    return fee_ledger.summary(job_id)
 
 
 @app.post("/api/jobs/{job_id}/retry")

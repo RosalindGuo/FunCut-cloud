@@ -20,6 +20,7 @@ config.toml
 config.with-api.toml
 .env
 .env.*
+.fee-mq.env
 !.env.example
 
 # Large generated media
