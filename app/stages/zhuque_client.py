@@ -20,6 +20,12 @@ logger = logging.getLogger("clipflow.zhuque")
 
 
 def _recorded_post(url, **kwargs):
+    validate_identity()
+    payload = kwargs.get("json") or {}
+    if "system" in payload and payload["system"] != "phoenix":
+        raise ZhuqueConfigError("朱雀调用 system 必须与本项目任务归属 phoenix 一致")
+    # All gateway endpoints, including queryTask, carry the same identity.
+    kwargs["headers"] = {**kwargs.get("headers", {}), **_headers()}
     return call_records.post(HTTP, url, **kwargs)
 
 
@@ -95,18 +101,31 @@ def configured(task_code: str) -> bool:
     return bool(zq.enabled and zq.base_url and zq.stream_id and task_code)
 
 
+def validate_identity() -> None:
+    """FunCut's current gateway contract; MQ routing names are not API identity."""
+    zq = settings.zhuque
+    if zq.system != "phoenix" or zq.system_id != "phoenix":
+        raise ZhuqueConfigError(
+            "朱雀系统配置不一致：本项目 ZHUQUE_SYSTEM 和 ZHUQUE_SYSTEM_ID 必须为 phoenix；"
+            "不要使用 MQ routingKey 中的业务标识替代")
+    missing = [name for name, value in (("ZHUQUE_STREAM_ID", zq.stream_id),
+                                       ("ZHUQUE_AUTH_ID", zq.auth_id))
+               if not str(value or "").strip()]
+    if missing:
+        raise ZhuqueConfigError("朱雀调用身份缺少: " + ", ".join(missing))
+
+
 def _headers(include_gateway_auth: bool = True) -> dict:
-    headers = {"Content-Type": "application/json"}
-    if include_gateway_auth:
-        headers.update({
+    # Retain the legacy argument for diagnostic scripts, but never omit identity.
+    validate_identity()
+    return {"Content-Type": "application/json",
             "x-system-id": settings.zhuque.system_id,
             "x-stream-id": settings.zhuque.stream_id,
-            "auth-id": settings.zhuque.auth_id,
-        })
-    return headers
+            "auth-id": settings.zhuque.auth_id}
 
 
 def _check_config(task_code: str) -> None:
+    validate_identity()
     zq = settings.zhuque
     missing = []
     if not zq.base_url:
@@ -120,6 +139,7 @@ def _check_config(task_code: str) -> None:
 
 
 def _check_base_config() -> None:
+    validate_identity()
     zq = settings.zhuque
     missing = []
     if not zq.base_url:
@@ -315,7 +335,7 @@ def _poll_task(task_no: str) -> dict:
     while time.time() < deadline:
         resp = _recorded_post(
             f"{zq.base_url}/ai/v1/queryTask",
-            headers=_headers(include_gateway_auth=False),
+            headers=_headers(),
             json={"task_no": task_no},
             timeout=min(30, zq.timeout),
         )
@@ -352,7 +372,7 @@ def _poll_raw_task(
         try:
             resp = _recorded_post(
                 f"{zq.base_url}/ai/v1/queryTask",
-                headers={**_headers(include_gateway_auth=False), "Connection": "close"},
+                headers={**_headers(), "Connection": "close"},
                 json={"task_no": task_no},
                 timeout=(10, min(20, remaining)),
             )
@@ -436,7 +456,7 @@ def _poll_audio_task(task_no: str) -> list[str]:
     while time.time() < deadline:
         resp = _recorded_post(
             f"{zq.base_url}/ai/v1/queryTask",
-            headers=_headers(include_gateway_auth=False),
+            headers=_headers(),
             json={"task_no": task_no},
             timeout=min(30, zq.timeout),
         )

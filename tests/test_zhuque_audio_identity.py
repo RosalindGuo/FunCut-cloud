@@ -33,16 +33,12 @@ class AudioIdentityTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["headers"]["auth-id"], "-1")
         self.assertEqual(post.call_args.kwargs["headers"]["x-stream-id"], "test-only")
 
-    def test_configured_identity_not_replaced(self):
-        self.zq.system = "test-system"
-        self.zq.auth_id = "test-operator-id"
-        response = self.response({"status_code": 1, "data": {"status": 2, "result": ["url"]}})
-        with patch.object(client.HTTP, "post", return_value=response) as post:
-            client.process_audio("input", "id", audio_type=2, container="mp4")
-        body = post.call_args.kwargs["json"]
-        self.assertEqual(body["system"], "test-system")
-        self.assertEqual(body["operator_id"], "test-operator-id")
-        self.assertEqual((body["type"], body["container"]), (2, "mp4"))
+    def test_wrong_system_is_rejected_before_submission(self):
+        self.zq.system = "zhangshi"
+        with patch.object(client.HTTP, "post") as post:
+            with self.assertRaises(client.ZhuqueConfigError):
+                client.process_audio("input", "id")
+        post.assert_not_called()
 
     def test_async_task_still_uses_audio_query(self):
         response = self.response({"status_code": 1, "data": {"status": 1, "task_no": "PG-test"}})

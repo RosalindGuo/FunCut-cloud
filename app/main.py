@@ -68,6 +68,9 @@ def _tts_ready() -> bool:
 
 @app.on_event("startup")
 def _startup() -> None:
+    if settings.zhuque.enabled:
+        from .stages.zhuque_client import validate_identity
+        validate_identity()
     auth.init_db()
     credits.init_db()
     interrupted = jobstore.mark_interrupted_jobs()

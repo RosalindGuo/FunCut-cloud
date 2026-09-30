@@ -17,7 +17,7 @@ def response(body):
 @pytest.fixture
 def configured(monkeypatch):
     monkeypatch.setattr(client.settings, 'zhuque', ZhuqueSettings(
-        enabled=True, base_url='https://gateway.test', system='zhangshi',
+        enabled=True, base_url='https://gateway.test', system='phoenix',
         system_id='phoenix', stream_id='secret', auth_id='test',
         timeout=30, submit_timeout=5, submit_retries=1, poll_interval=0))
 

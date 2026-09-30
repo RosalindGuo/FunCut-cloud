@@ -20,6 +20,7 @@ FIELDS = frozenset({
     'estimate_price', 'estimated_price', 'actual_price', 'price', 'cost',
     'fee', 'amount', 'currency', 'unit', 'duration', 'audio_duration',
     'characters', 'character_count', 'billable_seconds', 'billable_duration',
+    'system', 'system_character', 'system_id',
 })
 
 
@@ -66,6 +67,7 @@ def post(session, url, **kwargs):
         return session.post(url, **kwargs)
     payload = kwargs.get('json') or {}
     endpoint = urlsplit(url).path
+    headers = {str(k).lower(): v for k, v in (kwargs.get('headers') or {}).items()}
     is_poll = endpoint.endswith('/queryTask')
     if not is_poll:
         payload.setdefault('client_request_id', 'funcut-' + uuid.uuid4().hex)
@@ -79,7 +81,11 @@ def post(session, url, **kwargs):
             'kind': 'poll' if is_poll else 'submit',
             'client_request_id': payload.get('client_request_id'),
             'queried_task_id': payload.get('task_no'),
-            'task_code': payload.get('code'), 'system': payload.get('system')}
+            'task_code': payload.get('code'), 'system': payload.get('system'),
+            'gateway_host': urlsplit(url).hostname,
+            'gateway_system_id': headers.get('x-system-id'),
+            'gateway_identity_complete': all(bool(str(headers.get(k) or '').strip())
+                for k in ('x-system-id', 'x-stream-id', 'auth-id'))}
     _append({**base, 'event': 'request'})
     try:
         response = session.post(url, **kwargs)
