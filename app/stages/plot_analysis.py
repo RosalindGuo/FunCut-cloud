@@ -4,16 +4,14 @@ import math
 import re
 from pathlib import Path
 
-import requests
-
 from .. import jobstore
 from ..config import settings
 from . import plot_quality, safety_audit, script, zhuque_client
+from .http_session import WorkerSession
 from .llm_json import parse_json_object
 
 
-HTTP = requests.Session()
-HTTP.trust_env = False
+HTTP = WorkerSession()
 
 MAX_RETRIES = 2
 HOOK_MAX = plot_quality.POLICY.hook_max_seconds
@@ -24,6 +22,7 @@ MAX_SINGLE_PASS_CHARACTERS = 6500
 MAX_SINGLE_PASS_VIDEOS = 4
 MAX_GROUP_CHARACTERS = 3800
 MAX_STORY_GROUPS = 3
+CANDIDATE_DURATION_RESERVE = 1.5
 
 _PROMPT_LINE = re.compile(
     r"^\[video\s+(\d+)\s+([0-9.]+)-([0-9.]+)\]\s*(.*)$"
@@ -138,6 +137,7 @@ Subtitle timeline:
 - Select complete dialogue exchanges, not isolated one-line fragments. Prefer 3-10 second scenes.
 - Never begin a scene with a dependent reply such as "No", "Yes", "Yeah", "But", "Well", "That's", or "the same" unless the preceding question or statement is included.
 - Selected time ranges from the same source video must never overlap.
+- Reach the target with retained safe footage: excluded intervals and overlapping footage do not count toward the duration. Prefer enough complete scenes to meet the target after sentence-boundary alignment.
 - Every start and end must match the supplied subtitle sentence boundaries.
 - The final segment must come from the latest narrative point and be a strong unresolved conflict, revelation, threat, or question. Never move an earlier recap or duplicated event to the end. Prefix its reason with ENDING_HOOK:.
 - Avoid ending on routine action, logistics, greetings, or ordinary dialogue.
@@ -308,8 +308,9 @@ def _clip_duration(clip: dict) -> float:
 def _trim_candidate_plot(plot: dict, max_segments: int = MAX_CANDIDATES_PER_VIDEO) -> dict:
     fixed = dict(plot)
     segments = fixed.get("segments")
-    if isinstance(segments, list):
-        fixed["segments"] = segments[:max_segments]
+    if isinstance(segments, list) and len(segments) > max_segments:
+        # Keep the closing candidate when reducing a long scene list.
+        fixed["segments"] = segments[:max_segments - 1] + segments[-1:]
     return fixed
 
 
@@ -392,6 +393,81 @@ def _partition_story_groups(parts_by_video: list[tuple[int, str]]) -> list[list[
     if current:
         groups.append(current)
     return groups
+
+
+def _timeline_ranges(parts_by_video: list[tuple[int, str]]) -> dict[int, list[tuple[float, float]]]:
+    ranges: dict[int, list[tuple[float, float]]] = {}
+    for _video, timeline in parts_by_video:
+        for line in timeline.splitlines():
+            match = _PROMPT_LINE.match(line.strip())
+            if not match:
+                continue
+            start, end = float(match[2]), float(match[3])
+            if end > start:
+                ranges.setdefault(int(match[1]), []).append((start, end))
+    merged = {}
+    for video, entries in ranges.items():
+        union: list[tuple[float, float]] = []
+        for start, end in sorted(entries):
+            if union and start <= union[-1][1]:
+                union[-1] = (union[-1][0], max(union[-1][1], end))
+            else:
+                union.append((start, end))
+        merged[video] = union
+    return merged
+
+
+def _timeline_duration(parts_by_video: list[tuple[int, str]]) -> float:
+    return sum(end - start for entries in _timeline_ranges(parts_by_video).values()
+               for start, end in entries)
+
+
+def _candidate_group_budgets(groups: list[list[tuple[int, str]]], target: float) -> list[float]:
+    """Allocate a surplus of safe dialogue, rather than capping every group at 24s."""
+    available = [_timeline_duration(group) for group in groups]
+    total = sum(available)
+    budget = max(0.0, target) * CANDIDATE_DURATION_RESERVE
+    return [
+        max(1.0, min(seconds, max(15.0, budget * seconds / total))) if total and seconds else 15.0
+        for seconds in available
+    ]
+
+
+def _complete_candidate_context(
+    parts_by_video: list[tuple[int, str]], compact: str, target: float,
+) -> str:
+    """Give the global model enough complete cues, preferring nearby context.
+
+    Only the already safety-filtered input is eligible. These are candidates,
+    not forced output scenes; the model still chooses the coherent story.
+    """
+    goal = target * CANDIDATE_DURATION_RESERVE
+    if _timeline_duration([(0, compact)]) >= goal:
+        return compact
+    selected = set(compact.splitlines())
+    selected_ranges = _timeline_ranges([(0, compact)])
+    lines = []
+    seen = set()
+    for _video, timeline in parts_by_video:
+        for line in timeline.splitlines():
+            match = _PROMPT_LINE.match(line.strip())
+            if match and line not in seen:
+                seen.add(line)
+                lines.append((int(match[1]), float(match[2]), float(match[3]), line))
+
+    def proximity(entry):
+        video, start, end, _line = entry
+        existing = selected_ranges.get(video, [])
+        distance = min((max(a - end, start - b, 0.0) for a, b in existing), default=float('inf'))
+        return (distance, video, start, end)
+
+    for _video, _start, _end, line in sorted(lines, key=proximity):
+        if line in selected:
+            continue
+        selected.add(line)
+        if _timeline_duration([(0, '\n'.join(selected))]) >= goal:
+            break
+    return '\n'.join(line for _video, _start, _end, line in lines if line in selected)
 
 
 def _compact_candidate_timeline(
@@ -636,8 +712,8 @@ def _select_fallback_parts(parts_by_video: list[tuple[int, str]], limit: int = M
 
 def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: float, constraints: str = "") -> tuple[dict, str]:
     story_groups = _partition_story_groups(parts_by_video)
+    group_budgets = _candidate_group_budgets(story_groups, target)
     candidates = []
-    total_characters = sum(len(timeline) for _video_index, timeline in parts_by_video)
     group_errors = []
     for position, group in enumerate(story_groups, start=1):
         timeline = _compress_timeline(
@@ -647,8 +723,7 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
             f"剧情筛选：分组分析 {position}/{len(story_groups)}"
         )
         jobstore.save(job)
-        group_share = len(timeline) / max(total_characters, 1)
-        group_target = max(15, min(24, target * group_share * 1.1))
+        group_target = group_budgets[position - 1]
         jobstore.add_usage(job, "zhuque_llm_requests", 1)
         jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(timeline))
         try:
@@ -664,13 +739,16 @@ def _zhuque_two_pass(parts_by_video: list[tuple[int, str]], job: dict, target: f
         if structural_problems:
             group_errors.append(f"第 {position} 组: {'; '.join(structural_problems[:2])}")
             continue
-        candidate = _trim_candidate_plot(candidate)
+        candidate = _trim_candidate_plot(
+            candidate, max(MAX_CANDIDATES_PER_VIDEO, math.ceil(group_target / 8.0)),
+        )
         candidates.append(candidate)
 
     compact_timeline = _compact_candidate_timeline(parts_by_video, candidates)
     if not compact_timeline.strip():
         details = "；".join(group_errors[:3])
         raise RuntimeError("朱雀分组分析未返回可用候选片段" + (f"：{details}" if details else ""))
+    compact_timeline = _complete_candidate_context(parts_by_video, compact_timeline, target)
 
     previous_plot = None
     revision_issues = None
@@ -784,6 +862,24 @@ def run(job: dict, jdir: Path) -> None:
         raise RuntimeError("素材中没有识别到任何对白，剧情模式无法工作；请改用卡点混剪模式")
 
     target = float(job["options"].get("target_duration") or 30)
+    if blocked:
+        availability = []
+        for video, media in enumerate(job.get("media") or []):
+            windows = safety_audit.safe_fragments(
+                job, jdir, video, 0.0, float(media.get("duration") or 0),
+            )
+            availability.append({
+                "video": video,
+                "safe_windows": [[round(a, 3), round(b, 3)] for a, b in windows],
+                "available_seconds": round(sum(b - a for a, b in windows), 3),
+            })
+        constraints += (
+            "\n[SAFE SOURCE AVAILABILITY]\n"
+            + json.dumps(availability, ensure_ascii=False)
+            + "\nThese are source bounds, not a guarantee of coherent dialogue. "
+            "Choose complete, non-overlapping scenes within them. "
+            "The target applies AFTER excluded footage is removed and dialogue boundaries are aligned."
+        )
     for attempt in range(2):
         plot = None
         try:

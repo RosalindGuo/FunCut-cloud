@@ -12,10 +12,11 @@ class ZhuqueSubmitRetryTests(unittest.TestCase):
         self.zq = ZhuqueSettings(
             enabled=True,
             base_url="https://gateway.example.test",
-            system="phoenix",
-            system_id="phoenix",
-            stream_id="test-stream",
-            auth_id="-1",
+            system="zhangshi",
+            system_id="zhangshi",
+            model_api_key="retry-model-test-key",
+            tool_api_key="retry-tool-test-key",
+            operator="retry-test-operator",
             timeout=180,
             submit_timeout=60,
             submit_retries=1,
@@ -45,6 +46,9 @@ class ZhuqueSubmitRetryTests(unittest.TestCase):
         first_id = post.call_args_list[0].kwargs["json"]["client_request_id"]
         second_id = post.call_args_list[1].kwargs["json"]["client_request_id"]
         self.assertEqual(first_id, second_id)
+        for attempt in post.call_args_list:
+            self.assertEqual(attempt.kwargs["json"]["extra_json"]["weixin_blongs_id"], 3000)
+            self.assertEqual(attempt.kwargs["json"]["operator"], "retry-test-operator")
         self.assertEqual(post.call_args_list[0].kwargs["timeout"], (15, 60))
 
     def test_exhausted_retries_exposes_request_id(self):
@@ -138,7 +142,8 @@ class ZhuqueSubmitRetryTests(unittest.TestCase):
             )
 
         payload = submit.call_args.args[1]
-        self.assertEqual(result, {"audios": ["https://audio.test/a.wav"]})
+        self.assertEqual(result["audios"], ["https://audio.test/a.wav"])
+        self.assertTrue(result["client_request_id"].startswith("funcut-tts-"))
         self.assertEqual(payload["voice"], "longanlingxin")
         self.assertEqual(payload["user_prompt"], "hello")
         self.assertEqual(payload["variables"], {"user_prompt": "hello"})

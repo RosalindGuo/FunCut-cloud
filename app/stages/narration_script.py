@@ -1,18 +1,18 @@
 """Generate multilingual short-drama narration lines from subtitle timelines."""
 import json
+import math
 import re
 from pathlib import Path
 
-import requests
-
 from .. import jobstore
+from ..audio_options import narration_speed
 from ..config import settings
-from .llm_json import parse_json_object
 from . import safety_audit, zhuque_client
+from .http_session import WorkerSession
+from .llm_json import parse_json_object
 
 
-HTTP = requests.Session()
-HTTP.trust_env = False
+HTTP = WorkerSession()
 
 MAX_RETRIES = 2
 _SRT_TIME = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
@@ -58,6 +58,28 @@ LANGUAGE_LABELS = {
 }
 
 
+def _language_settings(code: str) -> dict:
+    language = dict(LANGUAGE_LABELS.get(code, LANGUAGE_LABELS["en-US"]))
+    # Oct 30 live Qwen synthesis measured 2.4-2.7 English words/sec. The old
+    # 3.05 estimate overfilled short clips before audio could be fitted.
+    if (code == "en-US" and settings.tts.provider.lower() == "zhuque"
+            and settings.tts.zhuque_model == "qwen-audio-3.0-tts-plus"):
+        language["words_per_second"] = 2.6
+    return language
+
+
+def _budget_line_count(target: float, minimum: int) -> int:
+    return max(1, min(math.ceil(target / 8.0), max(1, minimum // 6)))
+
+
+def _budget_line_rule(target: float, minimum: int, maximum: int) -> str:
+    count = _budget_line_count(target, minimum)
+    low, high = max(1, minimum // count), math.ceil(maximum / count)
+    return (f"Use {count} narration lines in total, approximately {low}-{high} "
+            f"target-language words/characters per line. The total across ALL lines "
+            f"must remain {minimum}-{maximum}; preserve the final story hook.")
+
+
 PROMPT_TEMPLATE = """You are an expert editor for overseas short-drama recap videos.
 
 The product UI is Chinese, but the final narration must be natural {language_name} for overseas short-video audiences.
@@ -84,7 +106,7 @@ Rules:
 6. Prefer conflict, reversal, betrayal, secret identity, emotional breakdown, or cliffhanger moments.
 7. The "text" field must be written in {language_name}, not English unless the target language is English.
 8. If source subtitles contain Chinese names, company names, or places, romanize them or replace them with natural {language_name} descriptions such as "the heroine", "the Lu heir", or "the Qiao family business".
-9. For non-Chinese target languages, never output Chinese characters in "summary" or any line "text".
+9. Use the natural writing system of the target language. Japanese may contain Kanji. For languages other than Chinese and Japanese, translate or romanize Chinese source names in "summary" and line "text".
 10. Keep the narration perspective consistent across all lines. Do not mix first-person and third-person narration.
 11. Make the final narration suitable for public short-video platforms. Avoid graphic violence, explicit sexual wording, hate, self-harm, illegal instructions, or real-person harassment. When the source contains risky content, summarize it in neutral drama terms.
 
@@ -210,17 +232,32 @@ def _call_zhuque(variables: dict) -> dict:
             f"{variables['target_duration_seconds']} seconds in {variables['target_language_name']}. "
             f"The TOTAL spoken text across ALL lines must contain {variables['min_spoken_units']}"
             f"-{variables['max_spoken_units']} target-language words/characters, NOT per line. "
-            "Count only lines[].text, excluding the summary. Shorten the story to fit this total budget. "
-            "Check the total before returning JSON; do not add extra narration to explain omitted events."
+            "Count only lines[].text, excluding the summary. Fit this total budget by expanding or "
+            "compressing as requested in the measured feedback. Preserve the final story hook. "
+            "Check the total before returning JSON; never pad with repeated or invented events."
         )
+        if variables.get("target_language_code") == "en-US" and variables.get("target_spoken_units"):
+            prompt += "\n\n" + _english_length_instructions(
+                int(variables["target_spoken_units"]),
+                int(variables["min_spoken_units"]),
+                int(variables["max_spoken_units"]),
+            )
     template_variables = dict(variables)
     template_variables["subtitle_timeline"] = "Use the subtitle timeline provided in the user prompt."
+    max_tokens = 4000
+    if variables.get("max_spoken_units") and variables.get("min_spoken_units"):
+        # Long recaps need room for both spoken words and the per-line JSON
+        # source ranges. A fixed 4000-token ceiling can truncate 5-10 min plans.
+        maximum = int(variables["max_spoken_units"])
+        line_count = _budget_line_count(float(variables["target_duration_seconds"]),
+                                        int(variables["min_spoken_units"]))
+        max_tokens = min(8192, max(4000, maximum * 2 + line_count * 56 + 512))
     return zhuque_client.call_text_task(
         settings.zhuque.narration_task_code,
         template_variables,
         prompt=prompt,
         thinking="disabled",
-        max_tokens=4000,
+        max_tokens=max_tokens,
     )
 
 
@@ -228,7 +265,105 @@ def _spoken_units(text: str, language_code: str) -> int:
     if language_code in {"zh-CN", "ja-JP", "ko-KR"}:
         compact = re.sub(r"\s+", "", text)
         return len(compact)
-    return len(re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:[-'][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)?", text))
+    return len(re.findall(r"[^\W_]+(?:[-'’][^\W_]+)*", text, flags=re.UNICODE))
+
+
+def _plan_spoken_units(plan: dict, language_code: str) -> int:
+    lines = plan.get("lines")
+    if not isinstance(lines, list):
+        return 0
+    return sum(_spoken_units(str(line.get("text") or ""), language_code)
+               for line in lines if isinstance(line, dict))
+
+
+def _english_length_instructions(preferred: int, minimum: int, maximum: int) -> str:
+    return (
+        f"English narration word budget: aim for {preferred} total English words; "
+        f"the requested range is {minimum}-{maximum} words across all lines[].text combined. "
+        "Do not aim for the upper limit. Reserve room for natural pauses and the final story hook. "
+        "Count English words, not characters or model tokens; exclude summary and JSON metadata. "
+        "Use concise complete sentences. Remove redundant setup, repeated facts and filler before "
+        "removing any essential cause, reversal or consequence. Preserve the final story hook; "
+        "do not truncate sentences or invent a different ending. Count the spoken words again "
+        "before returning the complete JSON plan."
+    )
+
+
+def _english_revision_instructions(plan: dict, problems: list[str], language: dict,
+                                   minimum: int, maximum: int, preferred: int) -> str:
+    actual = _plan_spoken_units(plan, "en-US")
+    estimate = actual / float(language["words_per_second"])
+    if actual > maximum:
+        operation = (
+            f"Shorten/compress the previous draft from {actual} to about {preferred} words: "
+            f"remove at least {actual - preferred} words to reach that target. "
+            f"It is {actual - maximum} words above the requested maximum of {maximum}; "
+            "do not repeat the overlong draft or add new story beats."
+        )
+    elif actual < minimum:
+        operation = (
+            f"Expand the previous draft from {actual} to about {preferred} words: "
+            f"add approximately {preferred - actual} words using only facts supported by the subtitles. "
+            "Do not pad with repeated sentences, invented events or a new ending."
+        )
+    else:
+        operation = f"Keep the total close to {preferred} words while fixing the validation problems."
+    return (
+        "Revise the previous draft instead of generating a different story.\n"
+        f"Previous draft spoken word count: {actual} English words; estimated speech: {estimate:.1f}s "
+        f"at the planning rate of {language['words_per_second']} words/second (not measured audio).\n"
+        f"{operation}\n"
+        f"{_english_length_instructions(preferred, minimum, maximum)}\n"
+        "Preserve the core facts, their causal order, the narrator perspective and the final story hook. "
+        "Keep valid safe source ranges for retained story beats; change a range only if validation requires it.\n"
+        "Validation problems:\n- " + "\n- ".join(problems[:6])
+    )
+
+
+def _revision_instructions(plan: dict, problems: list[str], language: dict,
+                           minimum: int, maximum: int, preferred: int) -> str:
+    if language["locale"] == "en-US":
+        return _english_revision_instructions(plan, problems, language, minimum, maximum, preferred)
+    actual = _plan_spoken_units(plan, language["locale"])
+    unit = "characters" if language["locale"] in {"zh-CN", "ja-JP", "ko-KR"} else "words"
+    if actual < minimum:
+        operation = (f"Expand the previous draft from {actual} to about {preferred} {unit}; "
+                     f"add approximately {max(0, preferred - actual)} {unit} using only supported story facts.")
+    elif actual > maximum:
+        operation = (f"Shorten/compress the previous draft from {actual} to about {preferred} {unit}; "
+                     f"remove approximately {max(0, actual - preferred)} redundant {unit}.")
+    else:
+        operation = f"Keep about {preferred} {unit} while fixing the measured audio or source-range problems."
+    return (
+        "Revise this preceding accepted draft instead of inventing a different story.\n"
+        f"Previous spoken text: {actual} {language['name']} {unit}. {operation}\n"
+        f"Keep the total within {minimum}-{maximum} {unit}. Preserve the causal order, narrator perspective, "
+        "complete sentences and the FULL final story hook/ending. Do not repeat content or invent events. "
+        "Keep valid safe source ranges for retained story beats; change a range only when required.\n"
+        "Measured audio/validation feedback:\n- " + "\n- ".join(problems[:6])
+    )
+
+
+def _record_attempt(journal: dict, out: Path, *, attempt: int, generation_round: int,
+                    plan: dict | None, problems: list[str], language: dict,
+                    minimum: int, maximum: int, preferred: int) -> None:
+    units = _plan_spoken_units(plan, language["locale"]) if plan is not None else None
+    journal["attempts"].append({
+        "attempt": attempt,
+        "generation_round": generation_round,
+        "language": language["locale"],
+        "spoken_units": units,
+        "estimated_seconds": round(units / float(language["words_per_second"]), 2) if units is not None else None,
+        "min_spoken_units": minimum,
+        "max_spoken_units": maximum,
+        "target_spoken_units": preferred,
+        "status": "rejected" if problems else "accepted",
+        "problems": list(problems),
+        "plan": plan,
+    })
+    temporary = out.with_suffix(out.suffix + ".tmp")
+    temporary.write_text(json.dumps(journal, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(out)
 
 
 def _validate(plan: dict, media: list[dict], target: float, language_code: str = "en-US", perspective_code: str = "third_person", spoken_units_target: float | None = None) -> list[str]:
@@ -238,7 +373,7 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
         return ["lines is empty"]
     total = 0.0
     spoken_units = 0
-    reject_cjk = language_code != "zh-CN"
+    reject_cjk = language_code not in {"zh-CN", "ja-JP"}
     summary = str(plan.get("summary") or "")
     if reject_cjk and _CJK_TEXT.search(summary):
         problems.append("summary contains Chinese characters; romanize or translate all names/terms")
@@ -270,17 +405,19 @@ def _validate(plan: dict, media: list[dict], target: float, language_code: str =
         total += dur
     if total < target * 0.45:
         problems.append(f"selected source duration is too short: {total:.1f}s")
-    language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
+    language = _language_settings(language_code)
     spoken_target_seconds = (spoken_units_target / language["words_per_second"]
                              if spoken_units_target else target)
     estimated_spoken_seconds = spoken_units / max(float(language["words_per_second"]), 0.1)
-    if estimated_spoken_seconds < spoken_target_seconds * 0.9:
-        min_units = int(spoken_target_seconds * float(language["words_per_second"]) * 0.9)
+    # This is a prediction, not measured audio. Use the same natural tempo
+    # envelope as TTS; the final decision is made from synthesized durations.
+    if estimated_spoken_seconds < spoken_target_seconds * 0.85:
+        min_units = math.ceil(spoken_target_seconds * float(language["words_per_second"]) * 0.9)
         problems.append(
             f"narration is too short: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
             f"write at least {min_units} target-language words/characters"
         )
-    if estimated_spoken_seconds > spoken_target_seconds * 1.12:
+    if estimated_spoken_seconds > spoken_target_seconds * 1.15:
         max_units = int(spoken_target_seconds * float(language["words_per_second"]) * 1.08)
         problems.append(
             f"narration is too long: estimated {estimated_spoken_seconds:.1f}s for target {target:.0f}s; "
@@ -330,12 +467,17 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
     opts = job["options"]
     target = float(opts.get("target_duration") or 30)
     language_code = opts.get("target_narration_language") or "en-US"
-    language = LANGUAGE_LABELS.get(language_code, LANGUAGE_LABELS["en-US"])
-    min_words = max(35, int(target * language["words_per_second"] * 0.9))
+    language = _language_settings(language_code)
+    speed = narration_speed(opts)
+    language["words_per_second"] *= speed
+    min_words = max(1, math.ceil(target * language["words_per_second"] * 0.9))
     max_words = max(min_words, int(target * language["words_per_second"] * 1.08))
     if spoken_units_target:
-        min_words = max(1, int(spoken_units_target * 0.9))
+        min_words = max(1, math.ceil(spoken_units_target * 0.9))
         max_words = max(min_words, int(spoken_units_target * 1.08))
+    preferred_words = min(max_words, max(min_words, round(
+        spoken_units_target or target * language["words_per_second"])))
+    line_rule = _budget_line_rule(target, min_words, max_words)
     style = STYLE_LABELS.get(opts.get("narration_style"), STYLE_LABELS["suspense"])
     perspective_code = opts.get("narration_perspective") or "third_person"
     if perspective_code not in PERSPECTIVE_LABELS:
@@ -355,7 +497,7 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
         perspective_rule=perspective["rule"],
         language_name=language["name"],
         language_code=language["locale"],
-        line_rule=language["line_rule"],
+        line_rule=line_rule,
         subtitles=subtitle_timeline,
     )
     zhuque_variables = {
@@ -365,11 +507,12 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
         "narration_style": style,
         "narration_perspective_name": perspective["name"],
         "narration_perspective_rule": perspective["rule"],
-        "line_rule": language["line_rule"],
+        "line_rule": line_rule,
         "min_spoken_units": min_words,
         "max_spoken_units": max_words,
         "subtitle_timeline": subtitle_timeline,
     }
+    zhuque_variables["target_spoken_units"] = preferred_words
     prompt += (
         f"\n\nLength control:\n"
         f"- The final narration audio must fit about {target:.0f} seconds.\n"
@@ -378,18 +521,48 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
         f"- Use enough lines to fill the requested duration while keeping each line natural.\n"
         f"- Do not exceed {max_words} total target-language words/characters or equivalent spoken length."
     )
+    if language_code == "en-US":
+        prompt += "\n\n" + _english_length_instructions(preferred_words, min_words, max_words)
+
+    # Keep rejected drafts as well as accepted ones, including later rewrites
+    # based on measured TTS duration. No credentials or signed media URLs here.
+    attempts_path = jdir / "work" / "narration_attempts.json"
+    journal = {"version": 1, "attempts": []}
+    if attempts_path.exists():
+        journal = json.loads(attempts_path.read_text(encoding="utf-8"))
+    generation_round = 1 + max((int(item.get("generation_round", 1))
+                               for item in journal["attempts"]), default=0)
+
+    def record_attempt(number: int, plan: dict | None, problems: list[str]) -> None:
+        _record_attempt(journal, attempts_path, attempt=number,
+                        generation_round=generation_round, plan=plan, problems=problems,
+                        language=language, minimum=min_words, maximum=max_words,
+                        preferred=preferred_words)
+        job["artifacts"]["narration_attempts"] = "work/narration_attempts.json"
+        jobstore.save(job)
 
     last_problems: list[str] = []
     previous_plan: dict | None = None
+    if length_feedback:
+        prior_path = job["artifacts"].get("narration_script")
+        if prior_path and (jdir / prior_path).exists():
+            prior = json.loads((jdir / prior_path).read_text(encoding="utf-8"))
+            if isinstance(prior, dict) and isinstance(prior.get("lines"), list) and prior["lines"]:
+                previous_plan = prior
+                last_problems = ["Previous audio/footage validation failed: " + length_feedback]
     used_safety_retry = False
     for attempt in range(MAX_RETRIES + 1):
         job["stages"]["narration_script"]["message"] = f"生成解说文案 {attempt + 1}/{MAX_RETRIES + 1}"
         jobstore.save(job)
         attempt_prompt = prompt
+        revision_instructions = ""
         if last_problems:
             attempt_prompt += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
             if previous_plan:
                 attempt_prompt += "\nPrevious draft to revise; preserve correct facts and safe footage. Expand or shorten only as needed to meet the spoken length; do not repeat sentences or invent facts:\n" + json.dumps(previous_plan, ensure_ascii=False)
+                revision_instructions = _revision_instructions(
+                    previous_plan, last_problems, language, min_words, max_words, preferred_words)
+                attempt_prompt += "\n\n" + revision_instructions
         try:
             if zhuque_client.configured(settings.zhuque.narration_task_code):
                 attempt_variables = dict(zhuque_variables)
@@ -397,6 +570,8 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
                     attempt_variables["subtitle_timeline"] += "\n\nFix these validation problems:\n- " + "\n- ".join(last_problems[:6])
                     if previous_plan:
                         attempt_variables["subtitle_timeline"] += "\nPrevious draft to revise; preserve correct facts and safe footage. Expand or shorten only as needed to meet the spoken length; do not repeat sentences or invent facts:\n" + json.dumps(previous_plan, ensure_ascii=False)
+                if revision_instructions:
+                    attempt_variables["revision_instructions"] = revision_instructions
                 jobstore.add_usage(job, "zhuque_llm_requests", 1)
                 jobstore.add_usage(job, "zhuque_llm_prompt_characters", len(json.dumps(attempt_variables, ensure_ascii=False)))
                 plan = _call_zhuque(attempt_variables)
@@ -413,6 +588,8 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
             safe_prompt = _safety_prompt(prompt)
             if last_problems:
                 safe_prompt += "\n\nAlso fix these validation problems:\n- " + "\n- ".join(last_problems[:6])
+            if revision_instructions:
+                safe_prompt += "\n\n" + revision_instructions
             jobstore.add_usage(job, "aliyun_llm_requests", 1)
             jobstore.add_usage(job, "aliyun_llm_prompt_characters", len(safe_prompt))
             try:
@@ -421,9 +598,11 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
                 raise RuntimeError("素材内容触发安全限制，安全改写后仍无法生成解说文案") from retry_exc
             except (json.JSONDecodeError, KeyError) as exc:
                 last_problems = [f"Safe rewrite did not return valid JSON: {exc}"]
+                record_attempt(attempt + 1, None, last_problems)
                 continue
         except (json.JSONDecodeError, KeyError) as exc:
             last_problems = [f"LLM did not return valid JSON: {exc}"]
+            record_attempt(attempt + 1, None, last_problems)
             continue
         plan, normalize_note = _normalize_plan(plan)
         if opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove":
@@ -442,7 +621,9 @@ def run(job: dict, jdir: Path, length_feedback: str = "", spoken_units_target: f
             if removed:
                 normalize_note = "；".join(filter(None, [normalize_note, f"已移除 {removed} 句风险画面对应解说"]))
         previous_plan = plan
-        last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code, spoken_units_target)
+        validation_units = spoken_units_target or target * language["words_per_second"]
+        last_problems = _validate(plan, job["media"], target, language["locale"], perspective_code, validation_units)
+        record_attempt(attempt + 1, plan, last_problems)
         if not last_problems:
             plan["language"] = language["locale"]
             plan["language_name"] = language["name"]

@@ -8,11 +8,12 @@
 (预留解说)字段,渲染层只认这份 JSON,不感知模式。
 """
 import json
+import math
 import os
 import re
 from pathlib import Path
 
-from . import beat_selection, plot_quality, safety_audit
+from . import beat_dialogue, beat_selection, plot_quality, safety_audit
 
 MIN_CLIP = 1.2
 MAX_CLIP = 4.5
@@ -662,30 +663,54 @@ def _trim_concat_dialogue(job: dict, jdir: Path, segments: list[dict]) -> str:
     return "；".join(notes)
 
 
+def concat_trim_seconds(options: dict) -> float:
+    """Manual episode trim is optional and has no arbitrary maximum duration."""
+    if options.get("mode") != "concat" or not options.get("concat_trim_enabled", False):
+        return 0.0
+    try:
+        seconds = float(options.get("concat_trim_seconds", 2.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("片尾裁剪秒数必须是有效的正数") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("片尾裁剪秒数必须是有效的正数")
+    return seconds
+
+
+def concat_video_end(options: dict, duration: float, video_number: int) -> float:
+    seconds = concat_trim_seconds(options)
+    end = round(duration - seconds, 3)
+    if not math.isfinite(end) or end <= 0:
+        if seconds:
+            raise ValueError(
+                f"第 {video_number} 个素材仅 {duration:g} 秒，裁剪片尾 {seconds:g} 秒后没有可用画面；"
+                "请调小裁剪秒数或关闭片尾裁剪"
+            )
+        raise ValueError(f"第 {video_number} 个素材没有可用画面，请检查素材")
+    return end
+
+
 def run(job: dict, jdir: Path) -> None:
     opts = job["options"]
     if opts.get("mode") == "concat":
-        analysis = json.loads((jdir / job["artifacts"]["tail_analysis"]).read_text(encoding="utf-8"))
-        decisions = {int(item["video"]): item for item in analysis.get("items") or []}
+        trim_seconds = concat_trim_seconds(opts)
         segments = []
         for video_index, media in enumerate(job.get("media") or []):
             duration = float(media.get("duration") or 0)
-            decision = decisions.get(video_index) or {}
-            end = min(duration, max(0.0, float(decision.get("cut_at") or duration)))
-            if end < 0.5:
-                continue
+            end = concat_video_end(opts, duration, video_index + 1)
             segments.append({
                 "src": media["path"],
                 "start": 0.0,
                 "duration": round(end, 3),
                 "ost": 1,
                 "narration_text": None,
-                "reason": decision.get("reason") or "保留整集",
+                "reason": f"手动裁去片尾 {trim_seconds:g} 秒" if trim_seconds else "保留整集",
             })
         if not segments:
-            raise RuntimeError("片尾检测后没有可用于拼接的素材")
-        removed = sum(1 for item in decisions.values() if item.get("trimmed"))
-        job["stages"]["script"]["message"] = f"按上传顺序拼接，裁去 {removed} 个无效片尾"
+            raise RuntimeError("没有可用于拼接的素材")
+        job["stages"]["script"]["message"] = (
+            f"按上传顺序拼接，每个素材手动裁去片尾 {trim_seconds:g} 秒"
+            if trim_seconds else "按上传顺序拼接，保留每个素材片尾"
+        )
         segments, safety_note = _apply_safety_filter(job, jdir, segments)
         dialogue_note = _trim_concat_dialogue(job, jdir, segments)
         _add_script_notes(job, [safety_note, dialogue_note])
@@ -723,6 +748,30 @@ def run(job: dict, jdir: Path) -> None:
         raise RuntimeError("无法从节拍数据生成剪辑窗口")
     if sum(windows) < target - 0.05:
         raise RuntimeError("可用节拍长度不足以达到目标时长，请更换 BGM 或缩短目标时长")
+
+    if beat_dialogue.required(job):
+        auto_remove = opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove"
+        safe_spans = {
+            media["path"]: (safety_audit.safe_fragments(job, jdir, index, 0.0, float(media["duration"]))
+                            if auto_remove else [(0.0, float(media["duration"]))])
+            for index, media in enumerate(job["media"])
+        }
+        report_path = jdir / "work" / "beat_selection.json"
+        job["artifacts"]["beat_selection"] = "work/beat_selection.json"
+        try:
+            segments, report = beat_dialogue.select_segments(
+                job, highlights, windows, _subtitle_cues_by_src(job, jdir), safe_spans,
+                beat_selection.VisualGuard(len(windows)), jdir,
+                entries_by_src=_subtitle_entries_by_src(job, jdir),
+            )
+        except beat_dialogue.BeatDialogueError as exc:
+            report_path.write_text(json.dumps(exc.report, ensure_ascii=False, indent=2), encoding="utf-8")
+            raise
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        _add_script_notes(job, ["已按完整对白选择卡点片段，长对白连续占用多个节拍窗口"])
+        _append_outro(job, segments)
+        _finalize(job, jdir, segments, mode="beat")
+        return
 
     # Reserve the entire candidate shot once selected, not just its used prefix.
     auto_remove = opts.get("enable_safety_audit") and opts.get("safety_action") == "auto_remove"

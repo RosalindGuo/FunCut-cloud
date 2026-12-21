@@ -13,9 +13,10 @@ import requests
 from .. import ffmpeg_util, temp_media
 from ..config import settings
 from . import zhuque_client
+from .http_session import WorkerSession
 
-HTTP = requests.Session()
-HTTP.trust_env = False
+
+HTTP = WorkerSession()
 
 BASE = "https://dashscope.aliyuncs.com"
 UPLOAD_POLICY_URL = f"{BASE}/api/v1/uploads"

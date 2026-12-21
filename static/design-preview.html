@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>剧赚赚 · AI剪辑工作台｜本地设计预览</title>
+  <link rel="stylesheet" href="style.css?v=74">
+<link rel="stylesheet" href="design-theme.css?v=20261027-unified-cards"></head>
+<body>
+<svg style="display:none"><defs><symbol id="cut" viewBox="0 0 24 24"><path d="m8 8 12 12M8 16 20 4M14 10l6-6"/><circle cx="5" cy="6" r="3"/><circle cx="5" cy="18" r="3"/></symbol><symbol id="film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16M17 4v16M3 9h4m-4 6h4M17 9h4m-4 6h4m-10-6 4 3-4 3z"/></symbol><symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></symbol><symbol id="beat" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/></symbol><symbol id="join" viewBox="0 0 24 24"><rect x="2" y="5" width="8" height="14" rx="2"/><rect x="14" y="5" width="8" height="14" rx="2"/><path d="M7 12h10m-3-3 3 3-3 3"/></symbol><symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></symbol><symbol id="list" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h5"/></symbol><symbol id="credit" viewBox="0 0 24 24"><path d="m12 3 9 9-9 9-9-9zM8 12h8m-4-4v8"/></symbol></defs></svg>
+  <div class="app-shell">
+    <aside class="primary-sidebar">
+      <div class="sidebar-brand"><img src="https://www.juzhuanzhuan.com/static/image/logo@3x.c1a2d550.png" width="132" height="36" alt="剧赚赚"></div>
+      <nav class="sidebar-nav" aria-label="主要功能">
+        <span class="sidebar-label">创作</span>
+        <button type="button" class="sidebar-item active" data-workspace-view="create" data-workspace-target="create-card">
+          <span class="nav-icon">＋</span><span>新建任务</span>
+        </button>
+        <button type="button" class="sidebar-item" data-workspace-view="records" data-auth-required="true">
+          <span class="nav-icon">▤</span><span>任务中心</span><em class="nav-count" id="active-job-count" style="display:none">0</em>
+        </button>
+        <span class="sidebar-label">账户</span>
+        <button type="button" class="sidebar-item" data-workspace-view="credits" data-auth-required="true" id="sidebar-credits-btn">
+          <span class="nav-icon">◇</span><span>积分中心</span>
+        </button>
+        <a id="admin-link" class="sidebar-item admin-link" href="/admin" style="display:none">
+          <span class="nav-icon">⌘</span><span>管理后台</span>
+        </a>
+      </nav>
+      <div class="guide-entry"><strong>第一次使用 AI 剪辑？</strong><p>从上传素材到完成创作，轻松上手</p><button type="button" onclick="document.getElementById('guide-dialog').showModal()">查看创作指南 ↗</button></div><div class="sidebar-foot">
+        <span>剧赚赚 · AI 剪辑</span>
+        <small>Beta</small>
+      </div>
+    </aside>
+
+    <div class="app-content">
+  <header class="app-header">
+    <div class="header-page-title">
+      <span class="mobile-brand">剧赚赚</span>
+      <h1 id="workspace-page-title">AI剪辑工作台</h1>
+      <p id="workspace-page-subtitle">短剧二创 AI 剪辑</p>
+    </div>
+    <div class="header-actions">
+      <span class="version-pill">本地设计预览 · 当前功能</span>
+      <div id="user-pill" class="user-pill" style="display:none">
+        <span id="user-email"></span>
+        <button type="button" id="credits-entry-btn" class="pill-action">积分 <strong id="credit-balance">0</strong></button>
+        <button type="button" id="logout-btn">退出</button>
+      </div>
+      <button type="button" id="auth-entry-btn" class="auth-entry-btn">登录 / 注册</button>
+    </div>
+  </header>
+  <aside id="job-completion-notice" class="job-completion-notice" aria-label="任务通知" hidden>
+    <div role="status" aria-atomic="true"><strong>任务已完成</strong><p id="completed-job-name"></p></div>
+    <button type="button" id="open-completed-job">查看成片</button>
+    <button type="button" id="dismiss-completed-job" aria-label="关闭完成提示">×</button>
+  </aside>
+
+  <main class="workspace workspace-view" id="create-view">
+    <section class="card create-card" id="create-card">
+      <div class="section-title create-title">
+        <div>
+          <h2>开始剪辑</h2>
+          <p>上传素材，选择模式，一键生成成片</p>
+        </div>
+      </div>
+
+      <form id="job-form">
+        <section class="form-section mode-select-section">
+          <div class="form-section-head">
+            <span class="step-number">01</span>
+            <div>
+              <div class="section-label">选择创作模式</div>
+              <p>不同模式将加载对应的创作参数与处理流程。</p>
+            </div>
+          </div>
+          <div id="mode-switch">
+            <label class="mode-option mode-plot">
+              <input type="radio" name="mode" value="plot" checked>
+              <span>
+                <i class="mode-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#film"/></svg></i>
+                <strong>高光剧情混剪</strong>
+                <em>5积分/条</em>
+              </span>
+            </label>
+            <label class="mode-option mode-narration">
+              <input type="radio" name="mode" value="narration">
+              <span>
+                <i class="mode-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#mic"/></svg></i>
+                <strong>短剧解说</strong>
+                <em>10积分/分钟</em>
+              </span>
+            </label>
+            <label class="mode-option mode-beat">
+              <input type="radio" name="mode" value="beat">
+              <span>
+                <i class="mode-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#beat"/></svg></i>
+                <strong>卡点混剪</strong>
+                <em>3积分/条</em>
+              </span>
+            </label>
+            <label class="mode-option mode-concat">
+              <input type="radio" name="mode" value="concat">
+              <span>
+                <i class="mode-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#join"/></svg></i>
+                <strong>剧集智能拼接</strong>
+                <em>内测功能</em>
+              </span>
+            </label>
+          </div>
+          <p class="hint" id="plot-hint">剧情模式：自动识别字幕并理解剧情，片段保留原声对白，BGM 作为配乐铺底。</p>
+        </section>
+
+        <section class="mode-connector" id="mode-connector" aria-live="polite">
+          <div class="connector-line"></div>
+          <div class="mode-summary">
+            <span id="mode-summary-kicker">已选择</span>
+            <strong id="mode-summary-title">高光剧情混剪</strong>
+            <small id="mode-summary-copy">自动识别剧情冲突、反转和高潮片段，生成更适合短剧二创的成片。</small>
+          </div>
+          <div class="mode-summary-tags" id="mode-summary-tags">
+            <span>剧情理解</span>
+            <span>高光片段</span>
+            <span>默认去重</span>
+          </div>
+        </section>
+
+        <section class="form-section mode-config-section">
+          <div class="form-section-head">
+            <span class="step-number">02</span>
+            <div>
+              <div class="section-label">素材与成片</div>
+              <p>上传素材，设置成片规格与配乐。</p>
+            </div>
+          </div>
+          <label class="primary-media-upload">
+            <input type="file" name="videos" accept="video/*" multiple required>
+            <span class="primary-media-upload-icon">⇧</span>
+            <strong>上传短剧素材</strong>
+            <small>支持多选，上传后可调整顺序<br>可上传 MP4 / MOV / MKV / AVI / WebM / FLV / TS<br>最多 30 个 · 单个 ≤900MB · 合计 ≤2200MB</small>
+          </label>
+          <div id="video-order-panel" class="video-order-panel" style="display:none">
+            <div class="order-head">
+              <span>已选视频素材</span>
+              <small>拖拽卡片可调整剧情理解与剪辑顺序</small>
+            </div>
+            <ol id="video-order-list"></ol>
+          </div>
+          <label class="task-name-field">任务名称（选填）
+            <input type="text" name="task_name" maxlength="80" placeholder="留空时使用首个素材名">
+          </label>
+          <div class="row output-spec-row">
+            <label id="target-duration-field">目标时长（秒）
+              <input type="number" name="target_duration" value="30" min="5" max="600">
+            </label>
+            <label>成片画幅
+              <select name="orientation">
+                <option value="portrait">竖屏 1080×1920</option>
+                <option value="landscape">横屏 1920×1080</option>
+              </select>
+            </label>
+          </div>
+          <div class="audio-settings-panel" id="audio-settings-panel">
+            <div class="audio-settings-head">
+              <strong>音频设置</strong>
+              <span>先选择原视频声音，再按需添加背景音乐</span>
+            </div>
+            <label class="feature-toggle-row">
+              <span><strong>原视频音频</strong><small id="source-audio-hint">保留原视频中的对白、配乐和音效。</small></span>
+              <select name="source_audio">
+                <option value="original">保留完整原声</option>
+                <option value="vocals">仅保留人声</option>
+                <option value="none">关闭原声</option>
+              </select>
+            </label>
+            <div class="row audio-level-row">
+              <label id="source-volume-control">原声音轨音量
+                <input type="range" name="source_volume" value="1.0" min="0" max="2" step="0.1">
+                <output id="source-volume-value">1.0</output>
+              </label>
+            </div>
+          <div class="bgm-picker">
+            <div class="bgm-picker-head">
+              <div>
+                <span id="bgm-label">新增背景音乐（BGM，可选）</span>
+                <small>可使用系统曲库，也可上传自己的 BGM。</small>
+              </div>
+              <div class="bgm-source-tabs">
+                <label><input type="radio" name="bgm_source_choice" value="library"> 系统 BGM</label>
+                <label><input type="radio" name="bgm_source_choice" value="upload"> 自己上传</label>
+                <label><input type="radio" name="bgm_source_choice" value="none"> 不使用</label>
+              </div>
+            </div>
+            <div id="bgm-library-panel" class="bgm-library-panel" style="display:none">
+              <div class="bgm-control-grid">
+                <label>情绪分类
+                  <select id="bgm-category"></select>
+                </label>
+                <div class="bgm-library-summary">
+                  <span>可用曲目</span>
+                  <strong id="bgm-track-count">0 首</strong>
+                  <small>点击曲目后可在下方试听</small>
+                </div>
+              </div>
+              <select name="bgm_library_id" id="bgm-track" class="visually-hidden" aria-hidden="true" tabindex="-1"></select>
+              <div id="bgm-track-list" class="bgm-track-list" role="listbox" aria-label="系统 BGM 曲目"></div>
+              <div class="bgm-preview-row">
+                <button type="button" id="bgm-preview-btn">试听</button>
+                <audio id="bgm-audio" controls preload="none"></audio>
+              </div>
+              <p class="hint dim" id="bgm-license-note">正在读取曲目授权信息。</p>
+            </div>
+            <div id="bgm-upload-panel" style="display:none">
+              <input type="file" name="bgm" accept="audio/*">
+            </div>
+            <div class="row audio-level-row">
+              <label data-audio-control="bgm">BGM 音量
+                <input type="range" name="bgm_volume" value="0.6" min="0" max="2" step="0.1">
+                <output id="bgm-volume-value">0.6</output>
+              </label>
+            </div>
+          </div>
+            <div class="row audio-level-row">
+              <label id="narration-volume-control">解说音量
+                <input type="range" name="voice_volume" value="1.0" min="0" max="2" step="0.1">
+                <output id="voice-volume-value">1.0</output>
+              </label>
+            </div>
+          </div>
+          <label class="outro-upload" id="outro-row">
+            <input type="file" name="outro" accept="video/*">
+            <span>▣</span>
+            <strong id="outro-upload-label">添加片尾贴片（可选）</strong>
+          </label>
+        </section>
+
+        <section class="form-section creation-tools-section">
+          <div class="form-section-head">
+            <span class="step-number">03</span>
+            <div>
+              <div class="section-label">创作与增强</div>
+              <p>按需开启处理能力，启用后再显示详细设置。</p>
+            </div>
+          </div>
+
+          <div class="mode-panel narration-settings-block" id="narration-options" style="display:none">
+            <div class="feature-block-head">
+              <div>
+                <strong>解说生成设置</strong>
+                <small>设置解说语言、声音与字幕样式</small>
+              </div>
+              <span class="mode-required-badge">当前模式必填</span>
+            </div>
+          <div class="row">
+            <label>字幕语言
+              <select name="subtitle_language">
+                <option value="en">英文</option>
+                <option value="other">其他外语（自动理解剧情）</option>
+              </select>
+            </label>
+            <label>原片音频语言
+              <select name="audio_language">
+                <option value="zh">中文</option>
+                <option value="en">英文</option>
+                <option value="other">其他</option>
+              </select>
+            </label>
+            <label>目标解说语言
+              <select name="target_narration_language">
+                <option value="en-US">英语</option>
+                <option value="es-ES">西班牙语</option>
+                <option value="ja-JP">日语</option>
+                <option value="ko-KR">韩语</option>
+                <option value="fr-FR">法语</option>
+                <option value="pt-PT">葡萄牙语</option>
+                <option value="ru-RU">俄语</option>
+                <option value="de-DE">德语</option>
+                <option value="zh-CN">中文</option>
+              </select>
+            </label>
+            <label>解说风格
+              <select name="narration_style">
+                <option value="suspense">悬疑解说</option>
+                <option value="revenge">爽文解说</option>
+                <option value="romance">情感解说</option>
+                <option value="fast">快节奏解说</option>
+              </select>
+            </label>
+            <label>解说视角
+              <select name="narration_perspective">
+                <option value="third_person">第三人称解说</option>
+                <option value="first_person">第一人称解说</option>
+              </select>
+            </label>
+            <label>声音包选择
+              <select name="narrator_voice">
+                <option value="qwen_warm_female">温暖叙事女声</option>
+                <option value="qwen_bright_male">明亮剧情男声</option>
+              </select>
+            </label>
+            <label>解说字幕
+              <select name="generate_narration_subtitles">
+                <option value="true">生成并嵌入</option>
+                <option value="false">不生成</option>
+              </select>
+            </label>
+            <label>字幕位置
+              <select name="narration_subtitle_position">
+                <option value="middle" selected>中下</option>
+                <option value="bottom">底部</option>
+                <option value="top">中上</option>
+              </select>
+            </label>
+            <label>字幕大小
+              <select name="narration_subtitle_size">
+                <option value="small">小</option>
+                <option value="medium" selected>标准</option>
+                <option value="large">大</option>
+              </select>
+            </label>
+            <div class="subtitle-preview-panel" id="subtitle-preview-panel">
+              <div class="subtitle-preview-head">
+                <strong>字幕样式预览</strong>
+                <span>仅用于预览样式，不会出现在成片中</span>
+              </div>
+              <div class="subtitle-preview-frame" id="subtitle-preview-frame" data-position="middle" data-size="medium" data-orientation="portrait">
+                <div class="subtitle-preview-text">
+                  This is a sample narration subtitle for previewing size, line breaks, and position.
+                </div>
+              </div>
+            </div>
+          </div>
+          </div>
+
+          <div class="feature-toggle-list">
+            <label class="feature-toggle-row" id="asr-row">
+              <span><strong>剧情识别</strong><small>识别字幕内容，用于理解原片剧情</small></span>
+              <input type="checkbox" name="enable_asr">
+            </label>
+            <div class="feature-toggle-item">
+              <label class="feature-toggle-row">
+                <span><strong>遮盖原字幕</strong><small>拖动预览框，遮盖素材中的原字幕区域</small></span>
+                <input type="checkbox" name="mask_enabled" id="mask-toggle">
+              </label>
+            <div id="mask-params" style="display:none">
+              <div id="mask-preview-wrap">
+                <p class="hint">在画面上拖动/缩放蓝框，罩住原字幕区域。预览取第一个视频，多视频共用同一遮罩。</p>
+                <div id="mask-stage">
+                  <video id="mask-video" muted playsinline preload="auto"></video>
+                  <div id="mask-box">
+                    <div id="mask-handle"></div>
+                  </div>
+                </div>
+                <label>预览时间点
+                  <input type="range" id="mask-time" min="0" max="100" value="50">
+                </label>
+                <p class="hint dim" id="mask-nofile">先选择视频素材，即可显示画面预览</p>
+              </div>
+              <div class="row compact-row">
+                <label>X% <input type="number" name="mask_x" value="10" min="0" max="100" step="0.1"></label>
+                <label>Y% <input type="number" name="mask_y" value="78" min="0" max="100" step="0.1"></label>
+                <label>宽% <input type="number" name="mask_w" value="80" min="0.5" max="100" step="0.1"></label>
+                <label>高% <input type="number" name="mask_h" value="14" min="0.5" max="100" step="0.1"></label>
+              </div>
+            </div>
+            </div>
+
+            <div class="feature-toggle-item dedupe-feature-item">
+              <label class="feature-toggle-row">
+                <span><strong id="dedupe-toggle-label">去重处理</strong><small>画面扰动、素材叠加和文本叠加</small></span>
+                <input type="checkbox" name="dedupe_enabled" id="dedupe-toggle">
+              </label>
+            <div id="dedupe-params" style="display:none">
+              <div class="dedupe-grid">
+                <div class="sub-panel">
+                  <h3>画面扰动</h3>
+                  <div class="row">
+                    <label>抽帧强度
+                      <select name="dedupe_frame_sample">
+                        <option value="off">关闭</option>
+                        <option value="light">轻度</option>
+                        <option value="medium">中度</option>
+                        <option value="strong">强度</option>
+                      </select>
+                    </label>
+                    <label>轻微缩放%
+                      <input type="number" name="dedupe_zoom" value="2" min="0" max="6" step="0.5">
+                    </label>
+                    <label>特效
+                      <select name="dedupe_effect">
+                        <option value="none">无</option>
+                        <option value="grain">颗粒</option>
+                        <option value="vignette">暗角</option>
+                        <option value="soft">柔化</option>
+                      </select>
+                    </label>
+                    <label class="check"><input type="checkbox" name="dedupe_mirror"> 镜像</label>
+                  </div>
+                  <div class="row">
+                    <label>亮度
+                      <input type="number" name="dedupe_brightness" value="0" min="-0.25" max="0.25" step="0.01">
+                    </label>
+                    <label>对比度
+                      <input type="number" name="dedupe_contrast" value="1.03" min="0.75" max="1.35" step="0.01">
+                    </label>
+                    <label>饱和度
+                      <input type="number" name="dedupe_saturation" value="1.05" min="0.6" max="1.6" step="0.01">
+                    </label>
+                  </div>
+                </div>
+
+                <div class="sub-panel">
+                  <h3>素材叠加</h3>
+                  <label class="check"><input type="checkbox" name="overlay_enabled" id="overlay-toggle"> 叠加去重素材</label>
+                  <label>去重覆盖素材（图片/视频）
+                    <input type="file" name="dedupe_overlay" accept="image/*,video/*">
+                  </label>
+                  <div class="row compact-row">
+                    <label>X% <input type="number" name="overlay_x" value="65" min="0" max="100" step="0.1"></label>
+                    <label>Y% <input type="number" name="overlay_y" value="8" min="0" max="100" step="0.1"></label>
+                    <label>宽% <input type="number" name="overlay_w" value="25" min="2" max="100" step="0.1"></label>
+                    <label>高% <input type="number" name="overlay_h" value="25" min="2" max="100" step="0.1"></label>
+                    <label>不透明度<input type="range" name="overlay_opacity" value="0.65" min="0" max="1" step="0.05"></label>
+                  </div>
+                </div>
+
+                <div class="sub-panel">
+                  <h3>文本叠加</h3>
+                  <label class="check"><input type="checkbox" name="text_overlay_enabled"> 加入文本 <span class="inline-hint">可拖拽修改文本位置</span></label>
+                  <div class="row">
+                    <label>文本内容 <input type="text" name="text_overlay_content" maxlength="120" placeholder="输入去重文案/账号标识"></label>
+                    <input type="hidden" name="text_overlay_x" value="50">
+                    <input type="hidden" name="text_overlay_y" value="87">
+                    <label>字号 <input type="number" name="text_overlay_size" value="42" min="18" max="96"></label>
+                    <label>不透明度<input type="range" name="text_overlay_opacity" value="0.75" min="0" max="1" step="0.05"></label>
+                  </div>
+                </div>
+
+                <div class="sub-panel preview-panel">
+                  <div class="preview-head">
+                    <div>
+                      <h3>去重预览</h3>
+                      <p class="hint">拖动素材框或文本即可调整位置；时间点滑块用于检查不同画面。</p>
+                    </div>
+                    <div class="preview-meta">
+                      <span id="dedupe-overlay-meta">素材层 未开启</span>
+                      <span id="dedupe-text-meta">文本层 未开启</span>
+                    </div>
+                  </div>
+                  <div id="dedupe-stage">
+                    <video id="dedupe-video" muted playsinline preload="auto"></video>
+                    <div id="dedupe-overlay-box">
+                      <div id="dedupe-overlay-preview"></div>
+                      <div id="dedupe-handle"></div>
+                    </div>
+                    <div id="dedupe-text-preview"></div>
+                  </div>
+                  <label>预览时间点
+                    <input type="range" id="dedupe-time" min="0" max="100" value="50">
+                  </label>
+                  <p class="hint dim" id="dedupe-nofile">先选择视频素材，即可显示去重预览</p>
+                </div>
+              </div>
+            </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="form-section safety-audit-card" id="safety-audit-card">
+          <div class="safety-audit-card-head">
+            <span class="step-number">04</span>
+            <div>
+              <span class="section-kicker">发布安全</span>
+              <h3>敏感内容检测</h3>
+              <p>抽帧识别可能影响海外平台发布的敏感画面，并自动移除明确高风险区间。</p>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" name="enable_safety_audit" id="safety-audit-toggle" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+              <b id="safety-audit-state">已开启</b>
+            </label>
+          </div>
+          <div class="safety-audit-tags" aria-label="检测范围">
+            <span>不当画面</span>
+            <span>未成年人保护</span>
+            <span>暴力风险</span>
+            <span>危险行为</span>
+            <span>违禁内容</span>
+          </div>
+          <p class="hint">疑似风险会保留并标记待复核；关闭后将跳过该项检测。</p>
+        </section>
+
+      </form>
+    </section>
+
+    <aside class="side-stack">
+      <section class="card launch-card" id="launch-card">
+        <div class="launch-head">
+          <div>
+            <span>任务概览</span>
+            <strong id="launch-mode-title">高光剧情混剪</strong>
+          </div>
+          <span class="launch-ready">待提交</span>
+        </div>
+        <div class="launch-preview" data-mode="plot">
+          <div class="preview-clap">🎬</div>
+          <strong>准备生成新成片</strong>
+          <span id="launch-preview-copy">上传素材后即可开始处理</span>
+        </div>
+        <dl class="launch-summary">
+          <div><dt>视频素材</dt><dd id="launch-materials">0 个</dd></div>
+          <div><dt>目标时长</dt><dd id="launch-duration">30 秒</dd></div>
+          <div><dt>成片画幅</dt><dd id="launch-orientation">竖屏 9:16</dd></div>
+          <div><dt>BGM</dt><dd id="launch-bgm">系统曲库</dd></div>
+          <div><dt>增强处理</dt><dd id="launch-enhancements">未开启</dd></div>
+          <div><dt>预计积分</dt><dd id="launch-credits">5 积分</dd></div>
+        </dl>
+        <div class="launch-check" id="launch-check">
+          <div><strong>提交检查</strong><span id="launch-check-count">1 项待完成</span></div>
+          <ul id="launch-check-list"><li>请先上传视频素材</li></ul>
+        </div>
+        <div class="billing-preview" id="billing-preview">
+          <div>
+            <span>本次预计消耗</span>
+            <strong id="billing-estimate">5 积分</strong>
+          </div>
+          <small id="billing-rule">高光剧情混剪：2分钟内5积分，超出部分3积分/分钟</small>
+        </div>
+        <div class="launch-actions">
+          <button type="submit" form="job-form" id="submit-btn" disabled>开始生成</button>
+          <p class="launch-note">设计预览不提交任务，不调用模型、不扣积分。</p>
+          <div class="launch-draft-note">
+            <span>任务失败会自动保留素材和配置</span>
+            <button type="button" id="open-drafts-btn">查看失败草稿</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="progress-card" style="display:none">
+        <div class="section-title">
+          <div>
+            <h2>任务进度</h2>
+            <p id="job-name" class="progress-job-name"></p>
+            <p id="job-id" class="mono"></p>
+            <span id="job-state" class="badge" hidden></span>
+          </div>
+          <a id="download-job-result" class="progress-download" download hidden>下载成片</a>
+          <button type="button" class="records-refresh" id="open-next-job">继续新建</button>
+        </div>
+        <div id="job-queue-action"></div>
+        <div id="job-summary" class="job-summary" style="display:none"></div>
+        <details id="job-stages" class="progress-stages" open>
+          <summary>阶段明细</summary>
+          <ul id="stage-list"></ul>
+        </details>
+        <div id="result-area" tabindex="-1"></div>
+      </section>
+
+<section class="gift-entry"><strong>新手创作礼包</strong><p>开启你的第一段创作旅程</p><button type="button" onclick="document.getElementById('gift-dialog').showModal()">查看新手礼包 →</button><small>每位用户限购一次 · 150 积分</small></section>
+    </aside>
+  </main>
+
+  <main class="records-workspace workspace-view" id="records-view" style="display:none">
+    <section class="records-page" id="history-card">
+      <div class="records-page-head">
+        <div>
+          <span class="records-eyebrow">任务中心</span>
+          <h2>任务中心</h2>
+          <p>集中查看进行中的任务、历史成片及处理结果。</p>
+        </div>
+        <button type="button" class="records-refresh" id="records-refresh-btn" title="刷新任务记录">↻ 刷新</button>
+      </div>
+      <div class="records-tabs" role="tablist" aria-label="任务范围">
+        <button type="button" class="active" data-records-scope="active">进行中 <span id="active-tab-count">0</span></button>
+        <button type="button" data-records-scope="all">全部任务 <span id="all-tab-count">0</span></button>
+      </div>
+      <p id="queue-overview" class="dim" role="status"></p>
+      <div class="records-toolbar">
+        <label class="records-search">搜索任务
+          <input type="search" id="records-search" placeholder="输入任务名称或编号">
+        </label>
+        <label>创作模式
+          <select id="records-mode-filter">
+            <option value="all">全部模式</option>
+            <option value="plot">高光剧情混剪</option>
+            <option value="narration">短剧解说</option>
+            <option value="beat">卡点混剪</option>
+            <option value="concat">剧集智能拼接</option>
+          </select>
+        </label>
+        <label>任务状态
+          <select id="records-status-filter">
+            <option value="all">全部状态</option>
+            <option value="active">处理中</option>
+            <option value="queued">排队中</option>
+            <option value="done">已完成</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+        </label>
+        <span class="records-count" id="records-count">0 条任务</span>
+      </div>
+      <div class="records-table-head" aria-hidden="true">
+        <span>任务</span><span>模式</span><span>创建时间</span><span>消耗/时长</span><span>状态</span><span></span>
+      </div>
+      <ul id="job-list" class="records-list"><li class="records-empty">加载中...</li></ul>
+    </section>
+  </main>
+
+  <main class="credits-workspace workspace-view" id="credits-view" style="display:none">
+    <section class="credits-page">
+      <div class="records-page-head">
+        <div>
+          <span class="records-eyebrow">账户中心</span>
+          <h2>我的积分</h2>
+          <p>查看账户余额、积分套餐与每一笔积分变动。</p>
+        </div>
+        <button type="button" class="records-refresh" id="credits-refresh-btn" title="刷新积分信息">↻ 刷新</button>
+      </div>
+      <div class="credit-summary">
+        <div><span>可用积分</span><strong id="modal-credit-balance">0</strong><small>可用于提交新的剪辑任务</small></div>
+        <div><span>冻结积分</span><strong id="modal-credit-frozen">0</strong><small>任务处理中暂时冻结，失败后自动退回</small></div>
+      </div>
+      <div class="credits-notice">当前为内测阶段，真实支付暂未开放；试用积分可由管理员统一发放。</div>
+      <div class="plans-wrap">
+        <section>
+          <div class="credits-section-head"><h3>积分直充包</h3><span>按需补充</span></div>
+          <div class="plan-grid" id="topup-plans"></div>
+        </section>
+        <section>
+          <div class="credits-section-head"><h3>会员礼包</h3><span>适合持续创作</span></div>
+          <div class="plan-grid" id="membership-plans"></div>
+        </section>
+      </div>
+      <section class="ledger-section">
+        <div class="credits-section-head"><h3>积分明细</h3><span>账户流水</span></div>
+        <ul id="credit-ledger"><li class="dim">暂无积分记录</li></ul>
+      </section>
+    </section>
+  </main>
+    </div>
+  </div>
+
+  <div class="auth-modal" id="auth-modal" style="display:none">
+    <div class="auth-backdrop" id="auth-backdrop"></div>
+    <section class="card auth-card" id="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title" aria-describedby="auth-subtitle" tabindex="-1">
+      <button type="button" class="auth-close" id="auth-close-btn" aria-label="关闭">×</button>
+      <div class="section-title">
+        <div>
+          <h2 id="auth-title">手机号登录</h2>
+          <p id="auth-subtitle">使用验证码登录，新手机号验证后即可注册。</p>
+        </div>
+      </div>
+      <div id="auth-review-notice" class="auth-review-notice" role="status" hidden>
+        <strong>注册申请已提交</strong>
+        <p id="auth-review-message">请等待管理员审核，通过后再登录使用。</p>
+      </div>
+      <form id="auth-form">
+        <div class="auth-phone-fields" id="auth-phone-fields">
+          <label>手机号
+            <input type="tel" name="phone" id="auth-phone" inputmode="numeric" autocomplete="tel-national" maxlength="11" pattern="1[3-9][0-9]{9}" placeholder="请输入中国大陆手机号" title="请输入 11 位中国大陆手机号" required>
+          </label>
+          <label>验证码
+            <span class="auth-code-row">
+              <input type="text" name="code" id="auth-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" minlength="6" pattern="[0-9]{6}" placeholder="6 位验证码" title="请输入 6 位数字验证码" required>
+              <button type="button" id="auth-send-code" disabled>获取验证码</button>
+            </span>
+          </label>
+          <p class="hint auth-phone-status" id="auth-phone-status" role="status" aria-live="polite">正在检查短信服务…</p>
+          <p class="auth-local-test" id="auth-local-test" hidden>本地测试：不发送真实短信<span id="auth-test-code"></span></p>
+        </div>
+        <p class="hint" id="auth-mode-hint">使用手机验证码登录或注册。</p>
+        <div class="auth-actions">
+          <button type="submit" id="auth-submit-btn">登录 / 注册</button>
+          <span id="auth-message" class="hint" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+    </section>
+  </div>
+
+    <dialog id="guide-dialog"><h2>创作指南</h2><ol><li>选择剪辑模式，上传素材并调整顺序。</li><li>填写目标时长和画幅；拼接模式无需目标时长。</li><li>选择原声音轨与 BGM，按需调整音量。</li><li>解说模式配置语言、声音、字幕；按需开启遮盖字幕、去重和敏感内容检测。</li><li>核对任务概览与积分，再提交任务。</li></ol><p>此页面仅供本地 UI 预览，不执行生成。</p><button onclick="this.closest('dialog').close()">知道了</button></dialog>
+<dialog id="gift-dialog"><h2>积分套餐方案</h2><p>新手礼包每位用户限购一次，真实支付暂未开放。</p><table><thead><tr><th>套餐</th><th>价格</th><th>积分</th></tr></thead><tbody><tr><td>新手礼包（每人限购一次）</td><td>¥9.9</td><td>150</td></tr><tr><td>月卡</td><td>¥29.9</td><td>360</td></tr><tr><td>季卡</td><td>¥69.9</td><td>880</td></tr></tbody></table><button onclick="this.closest('dialog').close()">关闭</button></dialog>
+<div id="design-message" role="status" hidden></div>
+<script src="design-data.js?v=20261020-plans"></script><script src="design-guard.js?v=2"></script><script src="app.js?v=65"></script><script src="design-after.js?v=20261027-rate-card"></script>
+</body>
+</html>

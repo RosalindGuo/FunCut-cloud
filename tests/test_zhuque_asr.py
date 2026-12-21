@@ -37,10 +37,11 @@ class ZhuqueAsrTests(unittest.TestCase):
         configured = ZhuqueSettings(
             enabled=True,
             base_url="https://gateway.example.test",
-            system="phoenix",
-            system_id="phoenix",
-            stream_id="stream-test",
-            auth_id="-1",
+            system="zhangshi",
+            system_id="zhangshi",
+            model_api_key="asr-model-test-key",
+            tool_api_key="asr-tool-test-key",
+            operator="asr-test-operator",
             timeout=30,
             asr_task_code="P_ASR_TEST",
         )
@@ -62,7 +63,8 @@ class ZhuqueAsrTests(unittest.TestCase):
                 audios=["https://media.example.test/sample.wav"],
             )
 
-        self.assertEqual(result, {"srt_text": "1\n..."})
+        self.assertEqual(result["srt_text"], "1\n...")
+        self.assertTrue(result["client_request_id"].startswith("funcut-"))
         self.assertEqual(
             post.call_args.kwargs["json"]["audios"],
             ["https://media.example.test/sample.wav"],

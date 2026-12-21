@@ -7,6 +7,11 @@ __pycache__
 .DS_Store
 config.toml
 config.with-api.toml
+.env
+.env.*
+.secrets
+*.pem
+*.p12
 *.zip
 *.mp4
 *.mov
@@ -14,4 +19,5 @@ config.with-api.toml
 *.avi
 *.webm
 *.mp3
+!assets/bgm/**/*.mp3
 *.wav

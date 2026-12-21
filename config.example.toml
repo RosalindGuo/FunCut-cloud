@@ -13,6 +13,9 @@ storage_dir = "storage"
 # 服务端口
 port = 8000
 
+# 最大同时执行的任务数。超过上限的任务排队，渲染合成另有并发上限。
+job_workers = 3
+
 [llm]
 # 文本 LLM(剧情理解用),OpenAI 兼容接口;默认阿里云百炼
 # api_key 通常与上面的 dashscope_api_key 相同
@@ -28,10 +31,15 @@ timeout = 180
 # 短剧解说文案和高光剧情混剪会优先走朱雀任务;未配置时自动回退到 [llm] 直连。
 enabled = false
 base_url = ""
-system = "phoenix"
-system_id = "phoenix"
-stream_id = "aB3kP9xQ7Lm2Zr8T1c"
+system = "zhangshi"
+system_id = "zhangshi"
+# Prefer environment variables ZHUQUE_MODEL_API_KEY and ZHUQUE_TOOL_API_KEY.
+model_api_key = ""
+tool_api_key = ""
+# Gateway auth-id. This also supplies processAudio's operator_id.
 auth_id = "-1"
+# 朱雀账号的操作人姓名，所有模型/工具提交必传；可用 ZHUQUE_OPERATOR 覆盖。
+operator = ""
 timeout = 180
 poll_interval = 2.0
 narration_task_code = "P_7tLkDmWcc16"
@@ -41,7 +49,8 @@ tts_task_code = "P_0JUbWk1tunc"
 safety_task_code = ""
 # 剧集智能拼接片尾语义识别任务，需使用支持图片输入的多模态模型。
 tail_task_code = ""
-audio_process_enabled = false
+# 人声分离仅走朱雀 processAudio 工具，无阿里云分离降级。
+audio_process_enabled = true
 
 [asr]
 # 字幕识别提供方:
@@ -65,7 +74,7 @@ aliyun_voice = "Jennifer"
 [aliyun_ims]
 # 当前代码支持环境变量或本段配置读取 IMS/OSS 参数:
 # 环境变量: ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET / ALIYUN_OSS_BUCKET / ALIYUN_REGION
-# 用于 MusicDemix 人声伴奏分离。正式上线建议使用公司 RAM 子账号。
+# 用于 OSS 临时素材链接。正式上线建议使用公司 RAM 子账号。
 access_key_id = ""
 access_key_secret = ""
 oss_bucket = ""
@@ -78,3 +87,30 @@ public_base_url = ""
 # server 模式必须通过 TEMP_MEDIA_SIGNING_SECRET 配置至少 32 位随机密钥，禁止提交到 Git。
 signing_secret = ""
 url_ttl = 1800
+
+[sms]
+# 主站视频工具专用短信接口，由本应用后端签名调用。
+# 本地验证通过且确认调用出口白名单后再启用真实短信。
+enabled = false
+base_url = ""
+# 密钥保存在独立私密文件，路径相对本应用目录，也可通过 SMS_SIGN_KEY_FILE 配置。
+sign_key_file = ""
+timeout = 10
+
+[wechatpay]
+# Native 扫码支付。保留 false，待有效凭据和公网回调联调完成后再开启。
+enabled = false
+appid = ""
+mchid = ""
+# 敏感值只从本地私密文件读取，不在 TOML 或前端保存密钥正文。
+# 相对路径基于本应用目录，也支持服务器上的绝对路径。
+api_v3_key_file = ""
+merchant_private_key_file = ""
+merchant_certificate_file = ""
+# 可从上面的 apiclient_cert.pem 自动提取序列号；或在此填写配套证书序列号。
+merchant_serial_no = ""
+wechatpay_public_key_file = ""
+wechatpay_public_key_id = ""
+notify_url = "" # 上线时设置为实际 HTTPS 支付通知地址 /api/payments/wechat/notify
+timeout = 20
+payment_window_minutes = 120

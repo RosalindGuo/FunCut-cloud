@@ -21,9 +21,11 @@ class LLMSettings:
 class ZhuqueSettings:
     enabled: bool = False
     base_url: str = ""
-    system: str = "phoenix"
-    system_id: str = "phoenix"
-    stream_id: str = ""
+    system: str = "zhangshi"
+    system_id: str = "zhangshi"
+    model_api_key: str = field(default="", repr=False)
+    tool_api_key: str = field(default="", repr=False)
+    # Gateway auth-id, also sent as processAudio's existing operator_id.
     auth_id: str = "-1"
     timeout: int = 180
     submit_timeout: int = 180
@@ -32,10 +34,12 @@ class ZhuqueSettings:
     narration_task_code: str = ""
     highlight_task_code: str = ""
     tts_task_code: str = ""
+    multilingual_tts_task_code: str = ""
     safety_task_code: str = ""
     asr_task_code: str = ""
     tail_task_code: str = ""
     audio_process_enabled: bool = False
+    operator: str = ""
 
 
 @dataclass
@@ -54,6 +58,7 @@ class TTSSettings:
     aliyun_model: str = "qwen3-tts-flash"
     aliyun_voice: str = "Jennifer"
     zhuque_model: str = "speech2.8-hd"
+    zhuque_multilingual_model: str = "speech2.8-hd"
 
 
 @dataclass
@@ -73,17 +78,44 @@ class TempMediaSettings:
 
 
 @dataclass
+class WechatPaySettings:
+    enabled: bool = False
+    appid: str = ""
+    mchid: str = ""
+    api_v3_key_file: str = field(default="", repr=False)
+    merchant_private_key_file: str = field(default="", repr=False)
+    merchant_certificate_file: str = ""
+    merchant_serial_no: str = ""
+    wechatpay_public_key_file: str = ""
+    wechatpay_public_key_id: str = ""
+    notify_url: str = ""
+    timeout: int = 20
+    payment_window_minutes: int = 120
+
+
+@dataclass
+class SMSSettings:
+    enabled: bool = False
+    base_url: str = ""
+    sign_key_file: str = field(default="", repr=False)
+    timeout: int = 10
+
+
+@dataclass
 class Settings:
     ffmpeg_path: str = ""
     dashscope_api_key: str = ""
     storage_dir: str = "storage"
     port: int = 8000
+    job_workers: int = 5
     llm: LLMSettings = field(default_factory=LLMSettings)
     zhuque: ZhuqueSettings = field(default_factory=ZhuqueSettings)
     asr: ASRSettings = field(default_factory=ASRSettings)
     tts: TTSSettings = field(default_factory=TTSSettings)
     aliyun_ims: AliyunIMSSettings = field(default_factory=AliyunIMSSettings)
     temp_media: TempMediaSettings = field(default_factory=TempMediaSettings)
+    wechatpay: WechatPaySettings = field(default_factory=WechatPaySettings)
+    sms: SMSSettings = field(default_factory=SMSSettings)
 
     @property
     def storage_root(self) -> Path:
@@ -109,12 +141,20 @@ def _load() -> Settings:
     tts = data.get("tts", {})
     aliyun_ims = data.get("aliyun_ims", {})
     temp_media = data.get("temp_media", {})
+    wechatpay = data.get("wechatpay", {})
+    sms = data.get("sms", {})
     env = os.environ
+
+    def zhuque_api_key(env_name: str, config_name: str) -> str:
+        value = env.get(env_name, zhuque.get(config_name, ""))
+        return value.strip() if isinstance(value, str) else ""
+
     return Settings(
         ffmpeg_path=str(env.get("FFMPEG_PATH", app.get("ffmpeg_path", ""))).strip(),
         dashscope_api_key=str(env.get("DASHSCOPE_API_KEY", app.get("dashscope_api_key", ""))).strip(),
         storage_dir=str(env.get("STORAGE_DIR", app.get("storage_dir", "storage"))),
         port=int(env.get("PORT", app.get("port", 8000))),
+        job_workers=max(1, min(5, int(env.get("FUNCUT_JOB_WORKERS", app.get("job_workers", Settings.job_workers))))),
         llm=LLMSettings(
             provider=str(env.get("LLM_PROVIDER", llm.get("provider", LLMSettings.provider))).strip(),
             base_url=str(env.get("LLM_BASE_URL", llm.get("base_url", LLMSettings.base_url))).strip().rstrip("/"),
@@ -128,8 +168,10 @@ def _load() -> Settings:
             base_url=str(env.get("ZHUQUE_BASE_URL", zhuque.get("base_url", ""))).strip().rstrip("/"),
             system=str(env.get("ZHUQUE_SYSTEM", zhuque.get("system", ZhuqueSettings.system))).strip(),
             system_id=str(env.get("ZHUQUE_SYSTEM_ID", zhuque.get("system_id", ZhuqueSettings.system_id))).strip(),
-            stream_id=str(env.get("ZHUQUE_STREAM_ID", zhuque.get("stream_id", ""))).strip(),
+            model_api_key=zhuque_api_key("ZHUQUE_MODEL_API_KEY", "model_api_key"),
+            tool_api_key=zhuque_api_key("ZHUQUE_TOOL_API_KEY", "tool_api_key"),
             auth_id=str(env.get("ZHUQUE_AUTH_ID", zhuque.get("auth_id", ZhuqueSettings.auth_id))).strip(),
+            operator=env.get("ZHUQUE_OPERATOR", zhuque.get("operator", "")),
             timeout=int(env.get("ZHUQUE_TIMEOUT", zhuque.get("timeout", ZhuqueSettings.timeout))),
             submit_timeout=int(env.get("ZHUQUE_SUBMIT_TIMEOUT", zhuque.get("submit_timeout", ZhuqueSettings.submit_timeout))),
             submit_retries=int(env.get("ZHUQUE_SUBMIT_RETRIES", zhuque.get("submit_retries", ZhuqueSettings.submit_retries))),
@@ -137,6 +179,7 @@ def _load() -> Settings:
             narration_task_code=str(env.get("ZHUQUE_NARRATION_TASK_CODE", zhuque.get("narration_task_code", ""))).strip(),
             highlight_task_code=str(env.get("ZHUQUE_HIGHLIGHT_TASK_CODE", zhuque.get("highlight_task_code", ""))).strip(),
             tts_task_code=str(env.get("ZHUQUE_TTS_TASK_CODE", zhuque.get("tts_task_code", ""))).strip(),
+            multilingual_tts_task_code=str(env.get("ZHUQUE_MULTILINGUAL_TTS_TASK_CODE", zhuque.get("multilingual_tts_task_code", ""))).strip(),
             safety_task_code=str(env.get("ZHUQUE_SAFETY_TASK_CODE", zhuque.get("safety_task_code", ""))).strip(),
             asr_task_code=str(env.get("ZHUQUE_ASR_TASK_CODE", zhuque.get("asr_task_code", ""))).strip(),
             tail_task_code=str(env.get("ZHUQUE_TAIL_TASK_CODE", zhuque.get("tail_task_code", ""))).strip(),
@@ -155,6 +198,7 @@ def _load() -> Settings:
             aliyun_model=str(env.get("ALIYUN_TTS_MODEL", tts.get("aliyun_model", TTSSettings.aliyun_model))).strip(),
             aliyun_voice=str(env.get("ALIYUN_TTS_VOICE", tts.get("aliyun_voice", TTSSettings.aliyun_voice))).strip(),
             zhuque_model=str(env.get("ZHUQUE_TTS_MODEL", tts.get("zhuque_model", TTSSettings.zhuque_model))).strip(),
+            zhuque_multilingual_model=str(env.get("ZHUQUE_MULTILINGUAL_TTS_MODEL", tts.get("zhuque_multilingual_model", TTSSettings.zhuque_multilingual_model))).strip(),
         ),
         aliyun_ims=AliyunIMSSettings(
             access_key_id=str(env.get("ALIYUN_ACCESS_KEY_ID", aliyun_ims.get("access_key_id", ""))).strip(),
@@ -167,6 +211,26 @@ def _load() -> Settings:
             public_base_url=str(env.get("PUBLIC_BASE_URL", temp_media.get("public_base_url", ""))).strip().rstrip("/"),
             signing_secret=str(env.get("TEMP_MEDIA_SIGNING_SECRET", temp_media.get("signing_secret", ""))).strip(),
             url_ttl=int(env.get("TEMP_MEDIA_URL_TTL", temp_media.get("url_ttl", TempMediaSettings.url_ttl))),
+        ),
+        wechatpay=WechatPaySettings(
+            enabled=str(env.get("WECHATPAY_ENABLED", wechatpay.get("enabled", False))).lower() in {"1", "true", "yes", "on"},
+            appid=str(env.get("WECHATPAY_APPID", wechatpay.get("appid", ""))).strip(),
+            mchid=str(env.get("WECHATPAY_MCHID", wechatpay.get("mchid", ""))).strip(),
+            api_v3_key_file=str(env.get("WECHATPAY_API_V3_KEY_FILE", wechatpay.get("api_v3_key_file", ""))).strip(),
+            merchant_private_key_file=str(env.get("WECHATPAY_MERCHANT_PRIVATE_KEY_FILE", wechatpay.get("merchant_private_key_file", ""))).strip(),
+            merchant_certificate_file=str(env.get("WECHATPAY_MERCHANT_CERTIFICATE_FILE", wechatpay.get("merchant_certificate_file", ""))).strip(),
+            merchant_serial_no=str(env.get("WECHATPAY_MERCHANT_SERIAL_NO", wechatpay.get("merchant_serial_no", ""))).strip(),
+            wechatpay_public_key_file=str(env.get("WECHATPAY_PUBLIC_KEY_FILE", wechatpay.get("wechatpay_public_key_file", ""))).strip(),
+            wechatpay_public_key_id=str(env.get("WECHATPAY_PUBLIC_KEY_ID", wechatpay.get("wechatpay_public_key_id", ""))).strip(),
+            notify_url=str(env.get("WECHATPAY_NOTIFY_URL", wechatpay.get("notify_url", ""))).strip(),
+            timeout=int(env.get("WECHATPAY_TIMEOUT", wechatpay.get("timeout", 20))),
+            payment_window_minutes=int(env.get("WECHATPAY_WINDOW_MINUTES", wechatpay.get("payment_window_minutes", 120))),
+        ),
+        sms=SMSSettings(
+            enabled=str(env.get("SMS_ENABLED", sms.get("enabled", False))).lower() in {"1", "true", "yes", "on"},
+            base_url=str(env.get("SMS_BASE_URL", sms.get("base_url", ""))).strip().rstrip("/"),
+            sign_key_file=str(env.get("SMS_SIGN_KEY_FILE", sms.get("sign_key_file", ""))).strip(),
+            timeout=int(env.get("SMS_TIMEOUT", sms.get("timeout", 10))),
         ),
     )
 

@@ -2449,12 +2449,13 @@ input[type="file"] {
   border-color: #3b4552;
 }
 .side-stack #launch-card { order: 2; }
-#progress-card .section-title {
-  position: sticky;
-  top: -1px;
-  z-index: 2;
-  margin: -1px -1px 12px;
-  padding: 1px 1px 11px;
+/* Keep the heading in the card's content flow at every screen size. */
+#progress-card > .section-title {
+  position: static;
+  top: auto;
+  z-index: auto;
+  margin: 0 0 12px;
+  padding: 0 0 11px;
   background: #14171c;
   border-bottom: 1px solid #2d343d;
 }
@@ -2699,3 +2700,179 @@ body {
     overflow: visible;
   }
 }
+/* Native payment stays local to the account's order and the existing warm palette. */
+.plan-card .plan-buy-btn:not(:disabled) {
+  min-height: 38px;
+  background: #ff612b;
+  border: 1px solid #ff612b;
+  color: #fff;
+  cursor: pointer;
+}
+.plan-card .plan-buy-btn:not(:disabled):hover { background: #ed5422; border-color: #ed5422; color: #fff; }
+.plan-card .plan-buy-btn:disabled { background: #faf6f0; color: #a89787; border-color: #e8ddd0; cursor: default; }
+#payment-dialog {
+  color-scheme: light;
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 28px;
+  overflow: auto;
+  border: 1px solid #ecdfd3;
+  border-radius: 16px;
+  background: #fff;
+  color: #302b27;
+  line-height: 1.6;
+  box-shadow: 0 20px 70px #55331a24;
+}
+#payment-dialog::backdrop { background: #5a433954; backdrop-filter: blur(3px); }
+#payment-dialog [hidden] { display: none !important; }
+#payment-dialog .payment-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid #f1e4d8;
+  border-radius: 50%;
+  background: #fff8f2;
+  color: #936d53;
+  font-size: 22px;
+  line-height: 1;
+}
+#payment-dialog .payment-close:hover { background: #ffeddf; color: #a6512d; }
+#payment-dialog .payment-heading { padding-right: 22px; }
+#payment-dialog .payment-heading > span { color: #ad7d5b; font-size: 11px; letter-spacing: 1px; }
+#payment-dialog h2 { margin: 3px 0 6px; color: #302b27; font-size: 23px; font-weight: 650; }
+#payment-dialog .payment-heading p { margin: 0; color: #8b7e73; font-size: 12px; }
+#payment-dialog .payment-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 14px;
+  margin: 20px 0;
+  padding: 14px 16px;
+  border: 1px solid #f1dfd0;
+  border-radius: 10px;
+  background: #fff8f2;
+}
+#payment-dialog .payment-summary strong { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
+#payment-dialog .payment-summary > span { grid-column: 2; grid-row: 1 / 3; color: #ff612b; font-size: 29px; font-weight: 650; white-space: nowrap; }
+#payment-dialog .payment-summary small { color: #9a765c; font-size: 12px; }
+#payment-dialog .payment-qr-wrap {
+  display: grid;
+  place-items: center;
+  width: 232px;
+  max-width: 100%;
+  min-height: 232px;
+  margin: 0 auto;
+  padding: 11px;
+  border: 1px solid #eee5dd;
+  border-radius: 12px;
+  background: #fff;
+}
+#payment-dialog .payment-qr-wrap img { display: block; width: 208px; max-width: 100%; height: auto; aspect-ratio: 1; }
+#payment-dialog .payment-qr-wrap > span { color: #9b8777; font-size: 12px; text-align: center; }
+#payment-dialog .payment-expiry { margin: 9px 0 0; color: #a08b79; font-size: 11px; text-align: center; }
+#payment-dialog .payment-status { margin: 18px 0; padding: 12px 14px; border: 1px solid #eee4da; border-radius: 9px; background: #faf8f5; }
+#payment-dialog .payment-status strong { display: block; color: #675747; font-size: 14px; font-weight: 600; }
+#payment-dialog .payment-status p { margin: 4px 0 0; color: #9a8270; font-size: 12px; line-height: 1.7; }
+#payment-dialog .payment-status[data-state="success"] { border-color: #d6e6d9; background: #f3f8f2; }
+#payment-dialog .payment-status[data-state="success"] strong { color: #52735b; }
+#payment-dialog .payment-status[data-state="success"] p { color: #6c8370; }
+#payment-dialog .payment-status[data-state="error"] { border-color: #f2d3c3; background: #fff6ef; }
+#payment-dialog .payment-status[data-state="error"] strong { color: #b25e37; }
+#payment-dialog .payment-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#payment-dialog .payment-actions button { flex: 1 1 160px; min-height: 42px; padding: 8px 12px; border: 1px solid #ff612b; border-radius: 7px; background: #ff612b; color: #fff; font-size: 13px; cursor: pointer; }
+#payment-dialog .payment-actions button:hover { background: #ed5422; border-color: #ed5422; color: #fff; }
+#payment-dialog .payment-actions .payment-secondary { flex: 1 1 80px; border-color: #ebd9c9; background: #fffaf5; color: #9a6d4b; }
+#payment-dialog .payment-actions .payment-secondary:hover { background: #ffeddf; border-color: #efc6a9; color: #984c26; }
+#payment-dialog .payment-actions button:disabled { background: #ffd4bf; border-color: #ffd4bf; color: #a87355; cursor: wait; }
+#payment-dialog .payment-order-label { margin: 16px 0 0; color: #ad9e92; font-size: 10px; overflow-wrap: anywhere; text-align: center; }
+@media (max-width: 480px) {
+  #payment-dialog { width: calc(100vw - 24px); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); padding: 23px 20px 20px; }
+  #payment-dialog h2 { font-size: 21px; }
+  #payment-dialog .payment-summary { padding: 12px 14px; margin: 17px 0; }
+  #payment-dialog .payment-summary > span { font-size: 26px; }
+}
+
+/* Phone sign-in shares the workspace's warm, light palette. */
+#auth-card { width: min(510px, 100%); max-height: calc(100dvh - 36px); overflow-y: auto; padding: 30px; background: #fff; border-color: #eddfd5; box-shadow: 0 20px 70px #39241422; }
+#auth-card .section-title { padding-right: 22px; margin-bottom: 22px; }
+#auth-card #auth-subtitle { line-height: 1.7; color: #8a8179; }
+#auth-card #auth-phone-fields[hidden], #auth-card #auth-tabs[hidden], #auth-card #auth-local-test[hidden], #auth-card #auth-fields[hidden], #auth-card #auth-review-notice[hidden], #user-pill #bind-phone-btn[hidden] { display: none; }
+#auth-card .auth-tabs { display: flex; width: 100%; border-color: #f0e4db; background: #fffaf6; }
+#auth-card .auth-tabs button { flex: 1; min-width: 0; padding: 10px 7px; background: transparent; color: #8a7465; white-space: nowrap; }
+#auth-card .auth-tabs button:hover { background: #fff0e5; color: #bd6035; }
+#auth-card .auth-tabs button.active { background: #fff0e5; color: #e06431; }
+#auth-card .auth-phone-fields { display: grid; gap: 16px; }
+#auth-card label { min-width: 0; gap: 8px; color: #675c53; }
+#auth-card input { width: 100%; min-width: 0; height: 44px; background: #fff; color: #443d37; border-color: #e5dcd4; }
+#auth-card input:focus { outline: 2px solid #ffdbbd; outline-offset: 1px; border-color: #ed9b6a; }
+#auth-card .auth-code-row { display: flex; gap: 10px; }
+#auth-card #auth-code { flex: 1; }
+#auth-card #auth-send-code { flex: 0 0 124px; padding: 10px 12px; min-height: 44px; border: 1px solid #efd3bd; border-radius: 6px; background: #fff7ef; color: #af6436; font-size: 13px; white-space: nowrap; }
+#auth-card #auth-send-code:hover:not(:disabled) { background: #ffebda; border-color: #e9b28d; }
+#auth-card #auth-send-code:disabled { background: #faf5f0; color: #b5a294; border-color: #eee3d9; cursor: default; }
+#auth-card .auth-phone-status { margin: -4px 0 0; color: #9a8471; font-size: 12px; line-height: 1.7; }
+#auth-card .auth-local-test { margin: 0; padding: 10px 12px; border: 1px dashed #e5b690; border-radius: 6px; background: #fff7eb; color: #9b622f; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+#auth-card #auth-test-code { font-weight: 700; font-variant-numeric: tabular-nums; }
+#auth-card #auth-mode-hint { margin: 18px 0; color: #9a8575; line-height: 1.8; font-size: 12px; }
+#auth-card .auth-actions { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+#auth-card #auth-submit-btn { min-height: 44px; background: #f46b34; border: 1px solid #f46b34; color: white; border-radius: 7px; }
+#auth-card #auth-submit-btn:hover:not(:disabled) { background: #e6602d; border-color: #e6602d; }
+#auth-card #auth-submit-btn:disabled { opacity: .6; cursor: default; }
+#auth-card #auth-message { flex: none; min-height: 0; margin: 0; color: #a56743; }
+#user-pill #bind-phone-btn { flex-shrink: 0; white-space: nowrap; }
+@media (max-width: 560px) {
+  #auth-modal { padding: 14px; }
+  #auth-card { width: 100%; padding: 25px 18px; max-height: calc(100dvh - 28px); }
+  #auth-card .auth-tabs button { font-size: 12px; padding: 9px 4px; }
+  #auth-card #auth-send-code { flex-basis: 112px; padding: 10px 8px; font-size: 12px; }
+  #user-pill #bind-phone-btn { padding: 5px 6px; font-size: 11px; }
+}
+
+/* Connection failures preserve the current workspace and confirmed account. */
+.auth-connection-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 16px 24px 0; padding: 12px 16px; border: 1px solid #efc38c; border-radius: 8px; background: #fff6e8; color: #754a24; font-size: 13px; line-height: 1.7; }
+.auth-connection-banner[hidden] { display: none; }
+#auth-connection-message { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+#auth-connection-retry { flex: 0 0 auto; min-height: 40px; padding: 7px 14px; border: 1px solid #bd723c; border-radius: 6px; background: #fff; color: #85471d; font-weight: 600; }
+#auth-connection-retry:focus-visible { outline: 3px solid #e99658; outline-offset: 3px; }
+#auth-connection-retry:disabled { opacity: .65; cursor: wait; }
+@media (max-width: 760px) {
+  .auth-connection-banner { margin: 12px 14px 0; padding: 10px 12px; }
+}
+
+/* Optional paid content check stays next to its switch at every viewport. */
+#safety-audit-card .switch-control { flex-wrap: wrap; }
+#safety-audit-price { padding: 3px 8px; border: 1px solid #eacbb5; border-radius: 5px; background: #fff4e9; color: #9b542a; font-size: 12px; font-weight: 600; }
+#safety-audit-card.is-disabled { opacity: 1; }
+
+.side-stack[data-view="progress"]{position:static;padding-top:0}
+.side-stack[data-view="progress"] #progress-card{position:static;max-height:none;overflow:visible;min-width:0}
+.side-stack[data-view="progress"] .gift-entry{order:3}
+#progress-card > .section-title{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px}
+#progress-card > .section-title > div{flex:1 1 8rem;min-width:0}
+.progress-job-name{margin:8px 0 4px;font-weight:600;color:#5c4735;overflow-wrap:anywhere}
+.progress-download{display:inline-flex;align-items:center;min-height:36px;padding:6px 12px;border-radius:6px;background:#ff612b;color:white;text-decoration:none;white-space:nowrap;font-size:12px}
+.progress-download[hidden],.job-completion-notice[hidden]{display:none}
+.progress-stages{margin-top:12px}
+.progress-stages > summary{cursor:pointer;padding:9px 0;font-size:13px;font-weight:600;color:#5c4735}
+#result-area{scroll-margin-top:100px}
+.task-name-field{display:grid;gap:6px;margin:16px 0}
+#job-state:not([hidden]){display:inline-block;margin-top:6px}
+#job-state[hidden]{display:none}
+#job-queue-action:not(:empty){margin-bottom:12px}
+#queue-overview{font-size:12px;margin:8px 0 12px}
+.badge.cancelled{background:#eee9e3;color:#695a4d}
+.job-completion-notice{position:fixed;z-index:18;inset:96px 20px auto auto;max-width:min(440px,calc(100% - 32px));display:flex;align-items:center;gap:10px;background:white;color:#514438;border:1px solid #f0d7c7;border-radius:10px;padding:12px 14px;box-shadow:0 4px 20px #47322122}
+.job-completion-notice > div{min-width:0}
+.job-completion-notice p{margin:4px 0 0;font-size:12px;max-width:30ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job-completion-notice button{flex-shrink:0;border:0;border-radius:6px;min-height:36px;padding:5px 10px;background:#fff2e8;color:#a64e24;cursor:pointer}
+.job-completion-notice #dismiss-completed-job{background:transparent;font-size:20px}
+@media(max-width:1100px){.side-stack[data-view="progress"]{grid-row:1}#progress-card,#result-area{scroll-margin-top:16px}.job-completion-notice{inset:auto 12px max(12px,env(safe-area-inset-bottom))}}

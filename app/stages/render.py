@@ -1,6 +1,7 @@
 """阶段 7:渲染合成 —— 按剪辑脚本 JSON 产出成品。
 
-流程:逐段裁剪编码(统一分辨率/帧率,可选字幕遮罩)→ concat 拼接
+拼接模式优先直拷兼容原片，否则合并时间轴滤镜后单次编码。
+其他模式:逐段裁剪编码(统一分辨率/帧率,可选字幕遮罩)→ concat 拼接
 → 混入 BGM(循环+淡出+音量)→ output/final.mp4
 
 全程 libx264 软件编码(本机硬件编码会崩溃,见项目 README)。
@@ -375,8 +376,7 @@ def _postprocess_timeline(job: dict, jdir: Path, timeline: Path, script: dict) -
     return out
 
 
-def run(job: dict, jdir: Path) -> None:
-    script = json.loads((jdir / job["artifacts"]["script"]).read_text(encoding="utf-8"))
+def _render_standard_timeline(job: dict, jdir: Path, script: dict) -> Path:
     opts = job["options"]
     work = jdir / "work"
     target = script["target"]
@@ -400,6 +400,9 @@ def run(job: dict, jdir: Path) -> None:
 
     # 1) 逐段裁剪编码
     seg_files = []
+    preserve_dialogue_timing = script.get("mode") == "beat" and any(
+        "beat_windows" in segment for segment in script["segments"]
+    )
     total = len(script["segments"])
     for i, seg in enumerate(script["segments"]):
         out = work / f"seg_{i:03d}.mov"
@@ -433,6 +436,8 @@ def run(job: dict, jdir: Path) -> None:
                 # 显式 -map 会关闭自动流选择,必须把视频流也映射上
                 args += ["-map", "0:v"]
         if with_audio:
+            if preserve_dialogue_timing:
+                args += ["-af", f"aresample=44100,apad,atrim=duration={dur},asetpts=N/SR/TB"]
             args += ["-map", f"{audio_input}:a", *INTERMEDIATE_AUDIO]
         else:
             args += ["-an"]
@@ -445,13 +450,69 @@ def run(job: dict, jdir: Path) -> None:
 
     # 2) 拼接
     concat_list = work / "concat.txt"
-    concat_list.write_text(
-        "\n".join(f"file '{f.name}'" for f in seg_files), encoding="utf-8"
-    )
+    concat_entries = []
+    for path, segment in zip(seg_files, script["segments"]):
+        concat_entries.append(f"file '{path.name}'")
+        if preserve_dialogue_timing:
+            # The encoded video can round up by one frame. Advance the clock
+            # by the selected duration to keep dialogue and musical beats aligned.
+            concat_entries.append(f"duration {segment['duration']:.3f}")
+    concat_list.write_text("\n".join(concat_entries), encoding="utf-8")
     timeline = work / "timeline.mov"
     ffmpeg_util.run(["-f", "concat", "-safe", "0", "-i", str(concat_list),
                      "-c", "copy", str(timeline)], desc="拼接片段")
     timeline = _postprocess_timeline(job, jdir, timeline, script)
+    return timeline
+
+
+def run(job: dict, jdir: Path) -> None:
+    script = json.loads((jdir / job["artifacts"]["script"]).read_text(encoding="utf-8"))
+    opts = job["options"]
+    work = jdir / "work"
+    audio_mode = source_audio_mode({**opts, "mode": script.get("mode")})
+    with_audio = audio_mode != "none"
+    from . import concat_copy, concat_render
+    timeline = None
+    render_plan = None
+    if script.get("mode") == "concat":
+        render_plan = {"strategy": "standard", "requested_fps": script["target"]["fps"],
+                       "source_fps_preserved": False}
+        copy_plan = concat_copy.plan(job, jdir, script, allow_source_fps=True)
+        if copy_plan is not None:
+            try:
+                timeline = concat_copy.render_timeline(copy_plan, jdir)
+            except ffmpeg_util.FFmpegError:
+                render_plan["fallback_reason"] = "视频直拷未完成，改用视频编码"
+            else:
+                # Concat has no user frame-rate selector: copying compatible
+                # complete inputs keeps every source frame at its original rate.
+                fps = float(copy_plan.source_fps)
+                render_plan.update(strategy="video_copy", video_encoding_passes=0,
+                                   source_fps_preserved=True, actual_fps=int(fps) if fps.is_integer() else fps)
+        if timeline is None and concat_render.can_render(job, script):
+            try:
+                timeline = concat_render.run_timeline(
+                    job, jdir, script, x264_args=_x264_args, mask_filter=_mask_filter,
+                    dedupe_filters=_dedupe_base_filters, intermediate_audio=INTERMEDIATE_AUDIO,
+                )
+            except concat_render.ConcatRenderUnsupported as exc:
+                render_plan["fallback_reason"] = str(exc)
+            else:
+                render_plan.update(strategy="single_encode", video_encoding_passes=1,
+                                   actual_fps=script["target"]["fps"])
+        elif timeline is None:
+            render_plan["fallback_reason"] = concat_render.fallback_reason(job, script)
+    if timeline is None:
+        timeline = _render_standard_timeline(job, jdir, script)
+        if render_plan is not None:
+            render_plan.update(video_encoding_passes=2 if _needs_visual_postprocess(job, script) else 1,
+                               actual_fps=script["target"]["fps"])
+    if render_plan is not None:
+        script["render"] = render_plan
+        (jdir / job["artifacts"]["script"]).write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+        (work / "render_plan.json").write_text(json.dumps(render_plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        job["artifacts"]["render_plan"] = "work/render_plan.json"
+
     job["stages"]["render"]["message"] = "拼接完成,混音导出中"
     jobstore.save(job)
 

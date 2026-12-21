@@ -19,19 +19,38 @@ RECHARGE_PLANS = [
     {"id": "topup_999", "name": "团队直充", "price_yuan": 99.9, "credits": 999, "kind": "topup", "tag": "团队测试"},
 ]
 
-MEMBERSHIP_PLANS = [
-    {"id": "week", "name": "周卡", "price_yuan": 9.9, "credits": 110, "kind": "membership", "discount": "9.0折", "tag": "短期试用"},
-    {"id": "month", "name": "月卡", "price_yuan": 19.9, "credits": 230, "kind": "membership", "discount": "约8.7折", "tag": "高频创作者常用", "featured": True},
-    {"id": "season", "name": "季卡", "price_yuan": 49.9, "credits": 600, "kind": "membership", "discount": "约8.3折", "tag": "高频用户"},
-]
+MEMBERSHIP_PLANS = [{'id': 'starter',
+  'name': '新手礼包',
+  'price_yuan': 9.9,
+  'credits': 150,
+  'kind': 'membership',
+  'tag': '每位用户限购一次',
+  'purchase_limit': 1},
+ {'id': 'month',
+  'name': '月卡',
+  'price_yuan': 29.9,
+  'credits': 360,
+  'kind': 'membership',
+  'tag': '适合日常创作',
+  'featured': True},
+ {'id': 'season',
+  'name': '季卡',
+  'price_yuan': 69.9,
+  'credits': 880,
+  'kind': 'membership',
+  'tag': '季度合计 880 积分'}]
 
 
 @contextmanager
-def _connect():
+def _connect(immediate: bool = False):
     settings.storage_root.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
+        # Hold the write reservation before reading a balance. This shares the
+        # same SQLite lock with payment delivery and prevents lost credit updates.
+        if immediate:
+            conn.execute("BEGIN IMMEDIATE")
         with conn:
             yield conn
     finally:
@@ -95,42 +114,105 @@ def _utc_text_to_beijing(value: str | None) -> str:
     return (dt + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def pricing_preview(options: dict) -> dict:
-    mode = str(options.get("mode") or "beat")
-    target_duration = float(options.get("target_duration") or 0)
-    if mode == "narration":
-        minutes = max(1, math.ceil(max(target_duration, 1) / 60))
-        return {
-            "amount": minutes * 10,
-            "label": "短剧解说",
-            "rule": "10积分/分钟，按目标成片时长向上取整",
-            "units": minutes,
-        }
-    if mode == "plot":
-        extra_minutes = max(0, math.ceil(max(target_duration - 120, 0) / 60))
-        return {
-            "amount": 5 + extra_minutes * 3,
-            "label": "高光剧情混剪",
-            "rule": "2分钟内5积分，超出部分3积分/分钟",
-            "units": 1 + extra_minutes,
-        }
-    if mode == "concat":
-        return {
-            "amount": 5,
-            "label": "剧集智能拼接",
-            "rule": "内测阶段 5 积分/条",
-            "units": 1,
-        }
+def pricing_rules_payload() -> dict:
+    """One versioned configuration shared by server billing and the UI quote."""
     return {
-        "amount": 3,
-        "label": "卡点混剪",
-        "rule": "3积分/条",
-        "units": 1,
+        "version": "2026-12-02",
+        "short_input_seconds": 600,
+        "included_input_seconds": 600,
+        "input_extra_block_seconds": 600,
+        "input_extra_credits": 5,
+        "included_output_seconds": 60,
+        "output_extra_block_seconds": 60,
+        "output_extra_credits": 5,
+        "plot_base_credits": 10,
+        "plot_included_output_seconds": 120,
+        "narration_base_credits": 10,
+        "narration_included_output_seconds": 120,
+        "narration_minute_credits": 5,
+        "light_base_credits": 3,
+        "light_short_input_seconds": 600,
+        "light_included_input_seconds": 1200,
+        # Retain the original tier names for existing payload consumers.
+        "light_short_credits": 3,
+        "light_standard_credits": 5,
+        "beat_asr_block_seconds": 600,
+        "beat_asr_credits": 5,
+        "safety_audit_credits": 3,
+        "vocals_pricing_enabled": False,
     }
 
 
+def pricing_preview(options: dict) -> dict:
+    rules = pricing_rules_payload()
+    mode = str(options.get("mode") or "beat")
+    target_duration = float(options.get("target_duration") or 0)
+    input_duration = float(options.get("input_duration_seconds") or 0)
+    if any(not math.isfinite(value) or value < 0 for value in (target_duration, input_duration)):
+        raise ValueError("计费时长必须是有效的非负秒数")
+    labels = {"plot": "高光剧情混剪", "narration": "短剧解说", "beat": "卡点混剪", "concat": "剧集智能拼接"}
+    if mode not in labels:
+        mode = "beat"
+    breakdown = []
+    units = 1
+
+    def add(label: str, amount: int, detail: str) -> None:
+        breakdown.append({"label": label, "amount": amount, "detail": detail})
+
+    if mode == "narration":
+        add("解说生成", rules["narration_base_credits"], "目标成片2分钟内10积分")
+        blocks = math.ceil(max(0, target_duration - rules["narration_included_output_seconds"]) / rules["output_extra_block_seconds"])
+        if blocks:
+            units += blocks
+            add("成片时长加收", blocks * rules["narration_minute_credits"], f"目标超出2分钟部分，按{blocks}个1分钟计费")
+        rule = "目标成片2分钟内10积分；超出部分每开始1分钟加5积分"
+    elif mode == "plot":
+        add("基础计费", rules["plot_base_credits"], "目标成片2分钟内10积分")
+        rule = "目标成片2分钟内10积分；超出部分每开始1分钟加5积分"
+    else:
+        short = input_duration <= rules["light_short_input_seconds"]
+        amount = rules["light_short_credits"] if short else rules["light_standard_credits"]
+        add("基础计费", amount, "输入素材10分钟内3积分，超过10分钟5积分")
+        rule = "输入素材10分钟内3积分，超过10分钟5积分"
+        if mode == "beat":
+            rule += "；目标成片超出1分钟部分每开始1分钟加5积分"
+
+    if mode in {"plot", "beat"}:
+        included = rules["plot_included_output_seconds"] if mode == "plot" else rules["included_output_seconds"]
+        blocks = math.ceil(max(0, target_duration - included) / rules["output_extra_block_seconds"])
+        if blocks:
+            units += blocks
+            add("成片时长加收", blocks * rules["output_extra_credits"], f"目标超出{int(included / 60)}分钟部分，按{blocks}个1分钟计费")
+    included_input = rules["light_included_input_seconds"] if mode in {"beat", "concat"} else rules["included_input_seconds"]
+    input_blocks = math.ceil(max(0, input_duration - included_input) / rules["input_extra_block_seconds"])
+    if input_blocks:
+        units += input_blocks
+        add("素材时长加收", input_blocks * rules["input_extra_credits"], f"输入超出{int(included_input / 60)}分钟部分，按{input_blocks}个10分钟计费")
+    rule += f"；输入素材超出{int(included_input / 60)}分钟部分每开始10分钟加5积分"
+    if mode == "beat" and options.get("enable_asr"):
+        blocks = max(1, math.ceil(input_duration / rules["beat_asr_block_seconds"]))
+        units += blocks
+        add("字幕识别", blocks * rules["beat_asr_credits"], f"输入素材每开始10分钟5积分，本次{blocks}档")
+        rule += "；开启字幕识别后，输入素材每开始10分钟另加5积分"
+    if options.get("enable_safety_audit", False):
+        units += 1
+        add("内容安全审核", rules["safety_audit_credits"], "本次任务开启内容安全审核，加3积分")
+        rule += "；开启内容安全审核加3积分/任务"
+    preview = {
+        "amount": sum(item["amount"] for item in breakdown),
+        "label": labels[mode],
+        "rule": rule,
+        "units": units,
+        "breakdown": breakdown,
+        "pricing_version": rules["version"],
+    }
+    if options.get("keep_vocals") or options.get("source_audio") == "vocals":
+        preview["notes"] = ["人声分离收费档位待确认，当前不单独收取积分"]
+    return preview
+
+
 def ensure_account(user_id: int, grant_trial: bool = False) -> dict:
-    with _connect() as conn:
+    with _connect(immediate=True) as conn:
         row = conn.execute(
             "SELECT user_id, balance, frozen, trial_granted_at FROM credit_accounts WHERE user_id = ?",
             (user_id,),
@@ -182,7 +264,7 @@ def reserve_for_job(user_id: int, job_id: str, preview: dict) -> None:
     amount = int(preview["amount"])
     if amount <= 0:
         return
-    with _connect() as conn:
+    with _connect(immediate=True) as conn:
         row = conn.execute(
             "SELECT balance, frozen FROM credit_accounts WHERE user_id = ?",
             (user_id,),
@@ -222,7 +304,7 @@ def reserve_for_job(user_id: int, job_id: str, preview: dict) -> None:
 
 
 def settle_job(job_id: str, success: bool, note: str = "") -> None:
-    with _connect() as conn:
+    with _connect(immediate=True) as conn:
         charge = conn.execute(
             "SELECT job_id, user_id, amount, status FROM job_charges WHERE job_id = ?",
             (job_id,),
@@ -268,6 +350,11 @@ def settle_job(job_id: str, success: bool, note: str = "") -> None:
         )
 
 
+def reserved_job_ids() -> list[str]:
+    with _connect() as conn:
+        return [row["job_id"] for row in conn.execute("SELECT job_id FROM job_charges WHERE status = 'reserved'")]
+
+
 def refund_failed_reserved_jobs(failed_job_ids: set[str]) -> int:
     count = 0
     for job_id in failed_job_ids:
@@ -290,7 +377,7 @@ def admin_adjust(user_id: int, amount: int, note: str, admin: CurrentUser) -> di
         if not row:
             raise HTTPException(404, "用户不存在")
     ensure_account(user_id)
-    with _connect() as conn:
+    with _connect(immediate=True) as conn:
         account = conn.execute(
             "SELECT balance, frozen FROM credit_accounts WHERE user_id = ?",
             (user_id,),
@@ -310,7 +397,7 @@ def admin_adjust(user_id: int, amount: int, note: str, admin: CurrentUser) -> di
             (user_id, type, amount, balance_after, frozen_after, note)
             VALUES (?, 'admin_adjust', ?, ?, ?, ?)
             """,
-            (user_id, actual_amount, balance, frozen, f"{note or '管理员调整'} / {admin.email}"),
+            (user_id, actual_amount, balance, frozen, f"{note or '管理员调整'} / 管理员#{admin.id}"),
         )
     return {"user_id": user_id, "balance": balance, "frozen": frozen}
 
@@ -323,9 +410,12 @@ def list_transactions(user_id: int | None = None, limit: int = 80) -> list[dict]
         params.append(user_id)
     params.append(limit)
     with _connect() as conn:
+        # Some isolated consumers still supply the original minimal users table.
+        user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        phone_column = "u.phone" if "phone" in user_columns else "''"
         rows = conn.execute(
             f"""
-            SELECT ct.*, u.email
+            SELECT ct.*, u.email, {phone_column} AS phone
             FROM credit_transactions ct
             LEFT JOIN users u ON u.id = ct.user_id
             {where}
@@ -337,6 +427,9 @@ def list_transactions(user_id: int | None = None, limit: int = 80) -> list[dict]
     items = []
     for row in rows:
         item = dict(row)
+        item["email"] = ""
+        item["phone"] = item.get("phone") or ""
+        item["display_name"] = item["phone"] or f"用户#{item['user_id']}"
         item["created_at"] = _utc_text_to_beijing(item.get("created_at"))
         items.append(item)
     return items

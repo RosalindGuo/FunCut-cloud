@@ -1,6 +1,4 @@
-"""Simple SQLite-backed authentication for the cloud build."""
-import hashlib
-import hmac
+"""Phone-only authentication with server-owned account roles and sessions."""
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -16,7 +14,7 @@ from .config import settings
 DB_PATH = settings.storage_root / "clipflow.db"
 SESSION_COOKIE = "clipflow_session"
 SESSION_TTL = 60 * 60 * 24 * 30
-ADMIN_EMAILS = {"rosalind010423@gmail.com"}
+PHONE_EMAIL_DOMAIN = "phone.clipflow.invalid"
 
 
 @dataclass
@@ -24,12 +22,14 @@ class CurrentUser:
     id: int
     email: str
     role: str = "user"
+    status: str = "active"
+    phone: str | None = None
 
 
 @contextmanager
 def _connect():
     settings.storage_root.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         with conn:
@@ -40,6 +40,7 @@ def _connect():
 
 def init_db() -> None:
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
@@ -51,6 +52,14 @@ def init_db() -> None:
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
             """
+        )
+        # Additive migration: preserve account IDs and every existing foreign key.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        if "phone" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN phone TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) "
+            "WHERE phone IS NOT NULL AND phone != ''"
         )
         conn.execute(
             """
@@ -73,90 +82,58 @@ def init_db() -> None:
             )
             """
         )
-
-
-def _normalize_email(email: str) -> str:
-    value = (email or "").strip().lower()
-    if "@" not in value or len(value) > 254:
-        raise HTTPException(400, "请输入有效邮箱")
-    return value
-
-
-def _hash_password(password: str, salt: str | None = None) -> str:
-    if len(password or "") < 6:
-        raise HTTPException(400, "密码至少 6 位")
-    salt = salt or secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 200_000)
-    return f"pbkdf2_sha256${salt}${digest.hex()}"
-
-
-def _verify_password(password: str, stored: str) -> bool:
-    try:
-        algo, salt, expected = stored.split("$", 2)
-    except ValueError:
-        return False
-    if algo != "pbkdf2_sha256":
-        return False
-    actual = _hash_password(password, salt).split("$", 2)[2]
-    return hmac.compare_digest(actual, expected)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                reviewer_id INTEGER NOT NULL,
+                reviewer_email TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                previous_status TEXT NOT NULL,
+                new_status TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(user_id) REFERENCES users(id),
+                FOREIGN KEY(reviewer_id) REFERENCES users(id)
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_reviews_user ON user_reviews(user_id, id)")
 
 
 def user_payload(user: CurrentUser) -> dict:
-    return {"id": user.id, "email": user.email, "role": user.role}
+    phone = user.phone or ""
+    return {
+        "id": user.id, "email": "", "role": user.role, "status": user.status,
+        "phone": phone, "display_name": phone or f"用户#{user.id}",
+    }
 
 
-def _role_for_email(email: str) -> str:
-    return "admin" if email in ADMIN_EMAILS else "user"
+def _is_phone_email(email: str) -> bool:
+    return (email or "").strip().lower().endswith("@" + PHONE_EMAIL_DOMAIN)
 
 
-def create_user(email: str, password: str) -> CurrentUser:
-    email = _normalize_email(email)
-    password_hash = _hash_password(password)
-    role = _role_for_email(email)
-    try:
-        with _connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO users (email, password_hash, role) VALUES (?, ?, ?)",
-                (email, password_hash, role),
-            )
-            return CurrentUser(id=int(cur.lastrowid), email=email, role=role)
-    except sqlite3.IntegrityError:
-        raise HTTPException(400, "该邮箱已注册")
+def _user_from_row(row) -> CurrentUser:
+    # Email is a retained storage field, never an authentication or role source.
+    email = str(row["email"])
+    return CurrentUser(
+        id=int(row["id"]), email="" if _is_phone_email(email) else email,
+        role="admin" if row["role"] == "admin" else "user",
+        status=str(row["status"]), phone=row["phone"] or None,
+    )
 
 
-def authenticate(email: str, password: str) -> CurrentUser:
-    email = _normalize_email(email)
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT id, email, password_hash, role, status FROM users WHERE email = ?",
-            (email,),
-        ).fetchone()
-    if not row or row["status"] != "active" or not _verify_password(password, row["password_hash"]):
-        raise HTTPException(401, "邮箱或密码错误")
-    role = _role_for_email(row["email"])
-    if role != row["role"]:
-        with _connect() as conn:
-            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, int(row["id"])))
-    return CurrentUser(id=int(row["id"]), email=row["email"], role=role)
+def _require_active_status(status: str) -> None:
+    if status == "pending":
+        raise HTTPException(403, "账号正在等待管理员审核，审核通过后即可登录。")
+    if status == "rejected":
+        raise HTTPException(403, "账号审核未通过，请联系管理员。")
+    if status != "active":
+        raise HTTPException(401, "账号已停用或登录已失效，请联系管理员。")
 
 
-def reset_password(email: str, password: str) -> None:
-    email = _normalize_email(email)
-    password_hash = _hash_password(password)
-    with _connect() as conn:
-        cur = conn.execute(
-            "UPDATE users SET password_hash = ? WHERE email = ? AND status = 'active'",
-            (password_hash, email),
-        )
-        if cur.rowcount == 0:
-            raise HTTPException(404, "账号不存在")
-        conn.execute(
-            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE email = ?)",
-            (email,),
-        )
-
-
-def create_session(response: Response, user: CurrentUser) -> None:
+def create_session(response: Response, user: CurrentUser, *, secure: bool = True) -> None:
     token = secrets.token_urlsafe(32)
     expires_at = int(time.time()) + SESSION_TTL
     with _connect() as conn:
@@ -168,16 +145,20 @@ def create_session(response: Response, user: CurrentUser) -> None:
         SESSION_COOKIE,
         token,
         max_age=SESSION_TTL,
+        path="/",
+        secure=secure is not False,
         httponly=True,
         samesite="lax",
     )
 
 
-def clear_session(response: Response, token: str | None = None) -> None:
+def clear_session(response: Response, token: str | None = None, *, secure: bool = True) -> None:
     if token:
         with _connect() as conn:
             conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-    response.delete_cookie(SESSION_COOKIE)
+    response.delete_cookie(
+        SESSION_COOKIE, path="/", secure=secure is not False, httponly=True, samesite="lax",
+    )
 
 
 def get_current_user(clipflow_session: str | None = Cookie(None)) -> CurrentUser:
@@ -187,23 +168,20 @@ def get_current_user(clipflow_session: str | None = Cookie(None)) -> CurrentUser
     with _connect() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.email, u.role, u.status, s.expires_at
+            SELECT u.id, u.email, u.role, u.status, u.phone, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?
             """,
             (clipflow_session,),
         ).fetchone()
-        if row and int(row["expires_at"]) < now:
+        if row and int(row["expires_at"]) <= now:
             conn.execute("DELETE FROM sessions WHERE token = ?", (clipflow_session,))
             row = None
-    if not row or row["status"] != "active":
+    if not row:
         raise HTTPException(401, "登录已失效")
-    role = _role_for_email(row["email"])
-    if role != row["role"]:
-        with _connect() as conn:
-            conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, int(row["id"])))
-    return CurrentUser(id=int(row["id"]), email=row["email"], role=role)
+    _require_active_status(row["status"])
+    return _user_from_row(row)
 
 
 def require_admin(user: CurrentUser) -> CurrentUser:
@@ -219,27 +197,38 @@ def admin_list_users() -> list[dict]:
             SELECT
                 u.id,
                 u.email,
+                u.phone,
                 u.role,
                 u.status,
                 u.created_at,
+                ur.created_at AS reviewed_at,
+                ur.reviewer_email AS reviewed_by,
+                ur.note AS review_note,
+                ur.decision AS review_decision,
                 COUNT(DISTINCT jo.job_id) AS job_count,
                 MAX(jo.created_at) AS last_job_at
             FROM users u
             LEFT JOIN job_owners jo ON jo.user_id = u.id
+            LEFT JOIN user_reviews ur ON ur.id = (
+                SELECT MAX(latest.id) FROM user_reviews latest WHERE latest.user_id = u.id
+            )
             GROUP BY u.id
-            ORDER BY u.id DESC
+            ORDER BY CASE u.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 ELSE 2 END, u.id DESC
             """
         ).fetchall()
     users = []
     for row in rows:
         item = dict(row)
+        item.update(user_payload(_user_from_row(row)))
         item["created_at"] = _utc_text_to_beijing(item.get("created_at"))
         item["last_job_at"] = _utc_text_to_beijing(item.get("last_job_at"))
+        item["reviewed_at"] = _utc_text_to_beijing(item.get("reviewed_at"))
         users.append(item)
     return users
 
 
 def admin_set_user_status(user_id: int, status: str, admin: CurrentUser) -> dict:
+    require_admin(admin)
     status = (status or "").strip().lower()
     if status not in {"active", "disabled", "deleted"}:
         raise HTTPException(400, "不支持的账号状态")
@@ -247,21 +236,100 @@ def admin_set_user_status(user_id: int, status: str, admin: CurrentUser) -> dict
         raise HTTPException(400, "不能操作当前登录的管理员账号")
     with _connect() as conn:
         row = conn.execute(
-            "SELECT id, email, role, status FROM users WHERE id = ?",
+            "SELECT id, email, role, status, phone FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if not row:
             raise HTTPException(404, "账号不存在")
-        role = _role_for_email(str(row["email"]))
+        role = _user_from_row(row).role
         if role == "admin":
             raise HTTPException(400, "不能停用或删除管理员账号")
+        if row["status"] in {"pending", "rejected"}:
+            raise HTTPException(409, "该账号尚未审核通过，请使用账号审核操作。")
         conn.execute(
             "UPDATE users SET status = ?, role = ? WHERE id = ?",
             (status, role, user_id),
         )
         if status != "active":
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-    return {"id": user_id, "email": row["email"], "status": status}
+    return {**user_payload(_user_from_row(row)), "status": status}
+
+
+def admin_review_user(user_id: int, decision: str, admin: CurrentUser, note: str = "") -> dict:
+    """Review and first trial grant commit together; never reuse this for old active accounts."""
+    from . import credits
+
+    require_admin(admin)
+    decision = (decision or "").strip().lower()
+    note = (note or "").strip()
+    if decision not in {"approve", "reject"}:
+        raise HTTPException(400, "请选择通过或拒绝审核")
+    if len(note) > 1000:
+        raise HTTPException(400, "审核备注不能超过 1000 个字符")
+    if int(user_id) == int(admin.id):
+        raise HTTPException(400, "不能审核当前登录的管理员账号")
+    with _connect() as conn:
+        # Serialize read / state transition / first grant across concurrent requests.
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, email, role, status, phone FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "账号不存在")
+        role = _user_from_row(row).role
+        if role == "admin":
+            raise HTTPException(400, "不能审核管理员账号")
+        previous = str(row["status"])
+        last_review = conn.execute(
+            "SELECT * FROM user_reviews WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,)
+        ).fetchone()
+        if previous == "active" and decision == "approve" and last_review and last_review["decision"] == "approve":
+            return {
+                **user_payload(_user_from_row(row)), "status": "active",
+                "user": user_payload(_user_from_row(row)),
+                "decision": "approve", "trial_granted": False, "already_reviewed": True,
+                "reviewed_at": _utc_text_to_beijing(last_review["created_at"]),
+                "reviewed_by": last_review["reviewer_email"], "review_note": last_review["note"],
+            }
+        if previous not in {"pending", "rejected"}:
+            raise HTTPException(409, "仅待审核或审核未通过的账号可进行审核。")
+        status = "active" if decision == "approve" else "rejected"
+        conn.execute("UPDATE users SET status = ?, role = ? WHERE id = ?", (status, role, user_id))
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        trial_granted = False
+        if decision == "approve":
+            conn.execute("INSERT OR IGNORE INTO credit_accounts (user_id) VALUES (?)", (user_id,))
+            account = conn.execute(
+                "SELECT balance, frozen, trial_granted_at FROM credit_accounts WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            if not account["trial_granted_at"]:
+                now = credits._now()
+                balance = int(account["balance"]) + credits.TRIAL_CREDITS
+                conn.execute(
+                    "UPDATE credit_accounts SET balance = ?, trial_granted_at = ?, updated_at = ? WHERE user_id = ?",
+                    (balance, now, now, user_id),
+                )
+                conn.execute(
+                    """INSERT INTO credit_transactions
+                    (user_id, type, amount, balance_after, frozen_after, note)
+                    VALUES (?, 'trial_grant', ?, ?, ?, ?)""",
+                    (user_id, credits.TRIAL_CREDITS, balance, int(account["frozen"]), "新账号审核通过赠送"),
+                )
+                trial_granted = True
+        review_id = conn.execute(
+            """INSERT INTO user_reviews
+            (user_id, reviewer_id, reviewer_email, decision, previous_status, new_status, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (user_id, admin.id, f"admin#{admin.id}", decision, previous, status, note),
+        ).lastrowid
+        review = conn.execute("SELECT created_at FROM user_reviews WHERE id = ?", (review_id,)).fetchone()
+        return {
+            **user_payload(_user_from_row(row)), "status": status,
+            "user": {**user_payload(_user_from_row(row)), "status": status},
+            "decision": decision, "trial_granted": trial_granted,
+            "reviewed_at": _utc_text_to_beijing(review["created_at"]),
+            "reviewed_by": f"admin#{admin.id}", "review_note": note,
+        }
 
 
 def _utc_text_to_beijing(value: str | None) -> str:
@@ -278,12 +346,19 @@ def admin_job_owners() -> dict[str, dict]:
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT jo.job_id, u.id AS user_id, u.email
+            SELECT jo.job_id, u.id AS user_id, u.id, u.email, u.phone, u.role, u.status
             FROM job_owners jo
             JOIN users u ON u.id = jo.user_id
             """
         ).fetchall()
-    return {str(row["job_id"]): {"user_id": row["user_id"], "email": row["email"]} for row in rows}
+    return {
+        str(row["job_id"]): {
+            "user_id": row["user_id"],
+            **{key: value for key, value in user_payload(_user_from_row(row)).items()
+               if key in {"email", "phone", "display_name"}},
+        }
+        for row in rows
+    }
 
 
 def bind_job(job_id: str, user_id: int) -> None:
@@ -294,16 +369,21 @@ def bind_job(job_id: str, user_id: int) -> None:
         )
 
 
-def can_access_job(job_id: str, user: CurrentUser) -> bool:
-    if user.role == "admin":
+def unbind_job(job_id: str, user_id: int) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM job_owners WHERE job_id = ? AND user_id = ?", (job_id, user_id))
+
+
+def can_access_job(job_id: str, user: CurrentUser, *, owner_only: bool = False) -> bool:
+    if user.role == "admin" and not owner_only:
         return True
     with _connect() as conn:
         row = conn.execute("SELECT user_id FROM job_owners WHERE job_id = ?", (job_id,)).fetchone()
     return bool(row and int(row["user_id"]) == user.id)
 
 
-def require_job_access(job_id: str, user: CurrentUser) -> None:
-    if not can_access_job(job_id, user):
+def require_job_access(job_id: str, user: CurrentUser, *, owner_only: bool = False) -> None:
+    if not can_access_job(job_id, user, owner_only=owner_only):
         raise HTTPException(404, "任务不存在")
 
 

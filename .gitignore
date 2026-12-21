@@ -1,8 +1,9 @@
 ﻿# Runtime and local artifacts
 .venv/
 storage/
-*.log
-.analysis/
+__pycache__/
+*.pyc
+.pytest_cache/
 .runtime-test-temp/
 .test-tmp/
 .test-deps/
@@ -11,9 +12,10 @@ tests/.tmp_runtime/
 tests/tmp_runtime_fresh/
 runtime-test-temp/
 .uv-cache/
-__pycache__/
-*.pyc
-.pytest_cache/
+pytest-cache-files-*/
+.analysis/
+logs/
+*.log
 
 # Local config and secrets
 config.toml
@@ -22,6 +24,9 @@ config.with-api.toml
 .env.*
 .fee-mq.env
 !.env.example
+.secrets/
+*.pem
+*.p12
 
 # Large generated media
 *.zip

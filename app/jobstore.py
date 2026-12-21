@@ -9,6 +9,7 @@
 """
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -18,6 +19,12 @@ from pathlib import Path
 from .config import settings
 
 _lock = threading.Lock()
+TASK_NAME_LIMIT = 80
+
+EXPORT_MODE_NAMES = {
+    "plot": "高光剧情混剪", "narration": "短剧解说",
+    "beat": "卡点混剪", "concat": "剧集智能拼接",
+}
 
 STAGE_ORDER = ["probe", "tail_analysis", "audio_prep", "separate", "highlights", "beats",
                "subtitles", "safety_audit", "plot_analysis", "narration_script", "tts",
@@ -41,6 +48,7 @@ STAGE_LABELS = {
 
 
 INTERRUPTED_MESSAGE = "服务重启导致任务中断，请重新提交任务"
+TERMINAL_STATUSES = {"done", "failed", "cancelled"}
 
 
 def _stage_labels_for_options(options: dict) -> dict:
@@ -58,6 +66,32 @@ def _job_file(job_id: str) -> Path:
     return job_dir(job_id) / "job.json"
 
 
+def normalize_task_name(value: str) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())[:TASK_NAME_LIMIT].rstrip()
+
+
+def name_from_video(filename: str) -> str:
+    basename = re.split(r"[/\\]", filename)[-1]
+    return normalize_task_name(Path(basename).stem)
+
+
+def display_name(job: dict) -> str:
+    name = normalize_task_name(str((job.get("options") or {}).get("task_name") or ""))
+    if name:
+        return name
+    videos = (job.get("inputs") or {}).get("videos") or []
+    if videos:
+        name = name_from_video(re.sub(r"^v\d+_", "", Path(videos[0]).name))
+    return name or job["id"]
+
+
+def export_filename(job: dict) -> str:
+    stem = re.sub(r'[<>:"/\\|?*]', "_", display_name(job)).strip(" .")
+    stem = stem.encode("utf-8")[:180].decode("utf-8", errors="ignore").rstrip(" .") or job["id"]
+    mode_name = EXPORT_MODE_NAMES.get((job.get("options") or {}).get("mode"), "剪辑成片")
+    return f"{stem}-{mode_name}-01.mp4"
+
+
 def create_job(options: dict) -> dict:
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     job_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -71,7 +105,7 @@ def create_job(options: dict) -> dict:
         "started_at": "",
         "finished_at": "",
         "duration_seconds": 0,
-        "status": "queued",  # queued / running / done / failed
+        "status": "queued",
         "error": "",
         "user_error": "",
         "options": options,
@@ -111,7 +145,11 @@ def clone_failed_job(source: dict) -> dict:
     if not input_files:
         raise FileNotFoundError("原任务素材已被清理，请重新上传")
 
-    cloned = create_job(dict(source.get("options") or {}))
+    options = dict(source.get("options") or {})
+    if options.get("mode") == "concat":
+        options.setdefault("concat_trim_enabled", False)
+        options.setdefault("concat_trim_seconds", 2.0)
+    cloned = create_job(options)
     cloned_dir = job_dir(cloned["id"])
     try:
         for source_file in input_files:
@@ -149,6 +187,8 @@ def clone_failed_job(source: dict) -> dict:
                 shutil.copy2(src, dst)
             return value
         for stage, keys in reusable.items():
+            if stage == "probe" and options.get("mode") == "concat":
+                continue
             if (source.get("stages", {}).get(stage) or {}).get("status") != "done":
                 continue
             if stage == "probe" and not source.get("media"):
@@ -172,18 +212,22 @@ def clone_failed_job(source: dict) -> dict:
 
 
 def save(job: dict) -> None:
+    path = _job_file(job["id"])
     with _lock:
-        _job_file(job["id"]).write_text(
-            json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        temporary = path.with_suffix(".json.tmp")
+        try:
+            temporary.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def load(job_id: str) -> dict | None:
-    f = _job_file(job_id)
-    if not f.exists():
-        return None
     with _lock:
-        return json.loads(f.read_text(encoding="utf-8"))
+        try:
+            return json.loads(_job_file(job_id).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
 
 
 def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
@@ -193,20 +237,21 @@ def list_jobs(allowed_ids: set[str] | None = None) -> list[dict]:
     for d in sorted(settings.jobs_root.iterdir(), reverse=True):
         if allowed_ids is not None and d.name not in allowed_ids:
             continue
-        f = d / "job.json"
-        if f.exists():
-            try:
-                job = json.loads(f.read_text(encoding="utf-8"))
-                jobs.append({
-                    "id": job["id"], "created_at": job["created_at"],
-                    "status": job["status"], "error": job.get("error", ""),
-                    "user_error": job.get("user_error", ""),
-                    "duration_seconds": job.get("duration_seconds", 0),
-                    "options": job.get("options", {}),
-                    "billing": job.get("billing", {}),
-                })
-            except (json.JSONDecodeError, KeyError):
+        try:
+            job = load(d.name)
+            if job is None:
                 continue
+            jobs.append({
+                "id": job["id"], "created_at": job["created_at"],
+                "name": display_name(job), "has_output": bool((job.get("artifacts") or {}).get("final")),
+                "status": job["status"], "error": job.get("error", ""),
+                "user_error": job.get("user_error", ""),
+                "duration_seconds": job.get("duration_seconds", 0),
+                "options": job.get("options", {}),
+                "billing": job.get("billing", {}),
+            })
+        except (json.JSONDecodeError, KeyError):
+            continue
     return jobs
 
 
@@ -216,12 +261,11 @@ def list_admin_jobs(owner_map: dict[str, dict] | None = None) -> list[dict]:
     if not settings.jobs_root.exists():
         return jobs
     for d in sorted(settings.jobs_root.iterdir(), reverse=True):
-        f = d / "job.json"
-        if not f.exists():
-            continue
         try:
-            job = json.loads(f.read_text(encoding="utf-8"))
+            job = load(d.name)
         except (json.JSONDecodeError, KeyError):
+            continue
+        if job is None:
             continue
         options = job.get("options", {})
         owner = owner_map.get(job.get("id", ""))
@@ -237,6 +281,8 @@ def list_admin_jobs(owner_map: dict[str, dict] | None = None) -> list[dict]:
             "target_duration": options.get("target_duration", ""),
             "orientation": options.get("orientation", ""),
             "owner_email": owner["email"] if owner else "",
+            "owner_phone": owner.get("phone", "") if owner else "",
+            "owner_display_name": (owner.get("display_name") or owner.get("email") or owner.get("phone") or "") if owner else "",
             "owner_user_id": owner["user_id"] if owner else None,
             "has_output": bool(job.get("artifacts", {}).get("final")),
         })

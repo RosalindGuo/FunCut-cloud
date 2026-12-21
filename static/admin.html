@@ -3,18 +3,35 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FunCut 管理后台</title>
-  <link rel="stylesheet" href="/static/style.css?v=21">
+  <title>剧赚赚剪辑工具-管理后台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261119-phone-login">
+  <link rel="stylesheet" href="/static/workspace-theme.css?v=20261030-admin-ui">
+  <link rel="stylesheet" href="/static/admin.css?v=20261102-user-review">
 </head>
-<body>
+<body class="admin-page">
+  <div class="app-shell">
+    <aside class="primary-sidebar">
+      <a class="sidebar-brand" href="https://www.juzhuanzhuan.com/" target="_blank" rel="noopener noreferrer" aria-label="剧赚赚官网（新标签页打开）" title="剧赚赚官网（新标签页打开）"><img src="https://www.juzhuanzhuan.com/static/image/logo@3x.c1a2d550.png" width="132" height="36" alt="剧赚赚"></a>
+      <nav class="sidebar-nav" aria-label="后台导航">
+        <span class="sidebar-label">创作</span>
+        <a class="sidebar-item" href="/"><span class="nav-icon" aria-hidden="true">＋</span><span>剪辑工作台</span></a>
+        <span class="sidebar-label">管理</span>
+        <a class="sidebar-item active" href="#admin-jobs" data-admin-nav="admin-jobs" aria-current="location"><span class="nav-icon" aria-hidden="true">▤</span><span>任务总览</span></a>
+        <a class="sidebar-item" href="#admin-users" data-admin-nav="admin-users"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 4a3 3 0 0 1 0 6M17 13a5 5 0 0 1 4 5v2"/></svg></span><span>用户管理</span></a>
+        <a class="sidebar-item" href="#admin-ledger" data-admin-nav="admin-ledger"><span class="nav-icon" aria-hidden="true">◇</span><span>积分流水</span></a>
+      </nav>
+      <div class="sidebar-foot"><span>剧赚赚 · AI 剪辑</span><small>管理后台</small></div>
+    </aside>
+    <div class="app-content">
   <header class="app-header">
-    <div>
-      <h1>🎬 FunCut 管理后台</h1>
-      <p>用户管理 · 任务监控 · 内测运维</p>
+    <div class="header-page-title">
+      <h1>管理后台</h1>
+      <p>用户、任务与积分管理</p>
     </div>
     <div class="header-actions">
-      <a class="admin-link" href="/">返回工作台</a>
+      <span class="version-pill">Beta</span>
       <div id="user-pill" class="user-pill" style="display:none">
+        <span class="admin-role-label">管理员</span>
         <span id="user-email"></span>
         <button type="button" id="logout-btn">退出</button>
       </div>
@@ -22,6 +39,11 @@
   </header>
 
   <main class="admin-workspace">
+    <div class="admin-page-intro">
+      <div><h2>管理概览</h2><p>查看任务运行情况，管理用户与积分。</p></div>
+      <div class="admin-refresh-actions"><span id="admin-feedback" role="status" aria-live="polite"></span><button type="button" class="secondary-btn" id="refresh-btn"><span aria-hidden="true">↻</span> 刷新数据</button></div>
+    </div>
+    <section id="admin-loading" class="card admin-message" role="status"><span class="admin-message-icon" aria-hidden="true">…</span><h2>正在读取后台数据</h2><p>请稍候。</p></section>
     <section id="admin-lock" class="card" style="display:none">
       <div class="section-title">
         <div>
@@ -31,25 +53,31 @@
       </div>
       <a class="admin-link" href="/">返回登录</a>
     </section>
+    <section id="admin-load-error" class="card admin-message" style="display:none" role="alert"><span class="admin-message-icon" aria-hidden="true">!</span><h2>后台数据暂未加载成功</h2><p id="admin-load-error-message">请稍后刷新重试。</p></section>
 
     <section id="admin-content" style="display:none">
+      <div class="pending-review-banner" id="pending-review-banner">
+        <div class="pending-review-count"><span>待审核注册</span><strong id="pending-user-count">0</strong><span>人</span></div>
+        <p id="pending-review-description">新注册账号审核通过后才可登录和使用剪辑功能。</p>
+        <a class="secondary-btn" id="pending-review-link" href="#admin-users">查看待审核申请 →</a>
+      </div>
       <div class="metric-grid">
-        <div class="metric"><span>注册用户</span><strong id="metric-users">0</strong></div>
-        <div class="metric"><span>总任务</span><strong id="metric-jobs">0</strong></div>
-        <div class="metric"><span>生成成功</span><strong id="metric-done">0</strong></div>
-        <div class="metric"><span>失败任务</span><strong id="metric-failed">0</strong></div>
+        <div class="metric"><span>注册用户</span><strong id="metric-users">0</strong><small>已注册的用户数量</small></div>
+        <div class="metric"><span>总任务</span><strong id="metric-jobs">0</strong><small>全部剪辑任务</small></div>
+        <div class="metric metric-success"><span>生成成功</span><strong id="metric-done">0</strong><small>已完成的剪辑任务</small></div>
+        <div class="metric metric-failure"><span>失败任务</span><strong id="metric-failed">0</strong><small>可在下方查看原因</small></div>
       </div>
 
-      <section class="card">
+      <section class="card admin-section" id="admin-jobs" aria-labelledby="admin-jobs-title">
         <div class="section-title">
           <div>
-            <h2>最近任务</h2>
+            <h2 id="admin-jobs-title">最近任务</h2>
             <p>查看用户任务、模式、状态和失败原因。</p>
           </div>
-          <button type="button" class="secondary-btn" id="refresh-btn">刷新</button>
+          <span class="admin-section-note">时间均为北京时间</span>
         </div>
         <div class="admin-table-wrap">
-          <table class="admin-table">
+          <table class="admin-table admin-jobs-table" aria-label="最近任务">
             <thead>
               <tr>
                 <th>任务ID</th>
@@ -57,7 +85,7 @@
                 <th>模式</th>
                 <th>目标时长</th>
                 <th>总耗时</th>
-                <th>API用量</th>
+                <th>模型调用量</th>
                 <th>状态</th>
                 <th>创建时间（北京时间）</th>
                 <th>失败原因</th>
@@ -68,22 +96,36 @@
         </div>
       </section>
 
-      <section class="card">
+      <section class="card admin-section" id="admin-users" aria-labelledby="admin-users-title">
         <div class="section-title">
           <div>
-            <h2>用户列表</h2>
-            <p>查看账号角色、状态和任务数量。</p>
+            <h2 id="admin-users-title">用户列表</h2>
+            <p>审核注册申请，查看账号角色、状态和任务数量。</p>
           </div>
         </div>
+        <div class="admin-user-toolbar">
+          <label>账号状态
+            <select id="users-status-filter">
+              <option value="all">全部账号</option>
+              <option value="pending">待审核</option>
+              <option value="rejected">已拒绝</option>
+              <option value="active">正常</option>
+              <option value="disabled">已停用</option>
+              <option value="deleted">已删除</option>
+            </select>
+          </label>
+          <span id="users-visible-count"></span>
+          <p id="admin-user-feedback" role="status" aria-live="polite"></p>
+        </div>
         <div class="admin-table-wrap">
-          <table class="admin-table">
+          <table class="admin-table admin-users-table" aria-label="用户列表">
             <thead>
               <tr>
                 <th>ID</th>
-                <th>邮箱</th>
+                <th>手机号 / 账号</th>
                 <th>角色</th>
                 <th>状态</th>
-                <th>积分</th>
+                <th>可用 / 冻结积分</th>
                 <th>任务数</th>
                 <th>操作</th>
                 <th>注册时间（北京时间）</th>
@@ -95,15 +137,15 @@
         </div>
       </section>
 
-      <section class="card">
+      <section class="card admin-section" id="admin-ledger" aria-labelledby="admin-ledger-title">
         <div class="section-title">
           <div>
-            <h2>积分流水</h2>
+            <h2 id="admin-ledger-title">积分流水</h2>
             <p>查看用户积分赠送、冻结、扣费、退款和管理员调整记录。</p>
           </div>
         </div>
         <div class="admin-table-wrap">
-          <table class="admin-table">
+          <table class="admin-table admin-ledger-table" aria-label="积分流水">
             <thead>
               <tr>
                 <th>时间（北京时间）</th>
@@ -122,14 +164,16 @@
       </section>
     </section>
   </main>
+    </div>
+  </div>
 
   <div class="auth-modal" id="adjust-modal" style="display:none">
     <div class="auth-backdrop" id="adjust-backdrop"></div>
-    <section class="card auth-card">
+    <section class="card auth-card" role="dialog" aria-modal="true" aria-labelledby="adjust-title">
       <button type="button" class="auth-close" id="adjust-close-btn" aria-label="关闭">×</button>
       <div class="section-title">
         <div>
-          <h2>调整积分</h2>
+          <h2 id="adjust-title">调整积分</h2>
           <p id="adjust-user-label">给用户手动增加或扣减积分。</p>
         </div>
       </div>
@@ -151,6 +195,6 @@
     </section>
   </div>
 
-  <script src="/static/admin.js?v=4"></script>
+  <script src="/static/admin.js?v=20261119-phone-login"></script>
 </body>
 </html>

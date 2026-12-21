@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.config import settings
 from app.ffmpeg_util import ffmpeg_exe, ffprobe_exe
+from app.stages import zhuque_client
 
 
 def check(label: str, ok: bool, detail: str = "") -> bool:
@@ -61,8 +62,9 @@ def main() -> int:
             [
                 check("Zhuque enabled", settings.zhuque.enabled),
                 check("Zhuque base URL", bool(settings.zhuque.base_url)),
-                check("Zhuque stream ID", bool(settings.zhuque.stream_id)),
-                check("Zhuque safety task code", bool(settings.zhuque.safety_task_code)),
+                check("Zhuque MODEL / TOOL x-api-key", zhuque_client.configured_tool(),
+                      "x-system-id=zhangshi; credential values are not displayed"),
+                check("Zhuque safety task configuration", zhuque_client.configured(settings.zhuque.safety_task_code)),
                 check("OSS access key ID", bool(settings.aliyun_ims.access_key_id)),
                 check("OSS access key secret", bool(settings.aliyun_ims.access_key_secret)),
                 check("OSS bucket", bool(settings.aliyun_ims.oss_bucket)),

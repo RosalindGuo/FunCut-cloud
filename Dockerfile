@@ -18,19 +18,11 @@ RUN apt-get update \
 COPY pyproject.toml uv.lock* README.md ./
 COPY app ./app
 COPY static ./static
+COPY assets ./assets
 COPY config.example.toml ./config.example.toml
 
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir \
-        "fastapi>=0.115" \
-        "uvicorn[standard]>=0.30" \
-        "python-multipart>=0.0.9" \
-        "requests>=2.32" \
-        "oss2>=2.19" \
-        "alibabacloud-ice20201109>=6.20" \
-        "numpy>=1.26" \
-        "soundfile>=0.12" \
-        "librosa>=0.10"
+    && python -c "import subprocess, sys, tomllib; dependencies = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', *dependencies])"
 
 RUN mkdir -p /data/storage/jobs
 

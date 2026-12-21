@@ -3,6 +3,7 @@ ffmpeg_path = ""
 dashscope_api_key = ""
 storage_dir = "storage"
 port = 8000
+job_workers = 3
 
 [llm]
 provider = "dashscope"
@@ -15,9 +16,10 @@ timeout = 180
 [zhuque]
 enabled = false
 base_url = ""
-system = "phoenix"
-system_id = "phoenix"
-stream_id = "aB3kP9xQ7Lm2Zr8T1c"
+system = "zhangshi"
+system_id = "zhangshi"
+model_api_key = ""
+tool_api_key = ""
 auth_id = "-1"
 timeout = 180
 poll_interval = 2.0
@@ -46,9 +48,3 @@ access_key_id = ""
 access_key_secret = ""
 oss_bucket = ""
 region = "cn-beijing"
-
-[temp_media]
-provider = "server"
-public_base_url = "http://8.136.41.163:3000"
-signing_secret = ""
-url_ttl = 1800

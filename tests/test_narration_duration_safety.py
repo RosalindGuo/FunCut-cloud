@@ -76,12 +76,15 @@ def test_short_audio_rewrites_once_using_measured_length(tmp_path):
 
 def test_all_synthesized_lines_are_counted_before_rewrite(tmp_path):
     job, plan = make_job(tmp_path)
-    plan["lines"] *= 3
+    plan["lines"] = [dict(plan["lines"][0], text=f"Supported story beat {index}.") for index in range(3)]
     (tmp_path / "work/narration_script.json").write_text(json.dumps(plan))
+    def synth(_text, _language, _voice, path, *_args):
+        path.write_bytes(b"original")
+        return {"characters": 20}
     with (mock.patch.object(tts.settings.tts, "provider", "zhuque"),
           mock.patch.object(tts.zhuque_client, "configured", return_value=True),
           mock.patch.object(tts, "_voice_id", return_value="test"),
-          mock.patch.object(tts, "_synthesize", return_value={"characters": 20}) as synth,
+          mock.patch.object(tts, "_synthesize", side_effect=synth) as synth,
           mock.patch.object(tts.ffmpeg_util, "probe", return_value={"duration": 6}),
           mock.patch.object(tts.jobstore, "save")):
         with pytest.raises(tts.NarrationLengthError):
@@ -96,9 +99,9 @@ def test_repeated_short_audio_has_bounded_retry(tmp_path):
     job, _ = make_job(tmp_path)
     with (mock.patch.object(tts, "_run", side_effect=tts.NarrationLengthError("short", .7)) as run,
           mock.patch.object(narration_script, "run"), mock.patch.object(tts.jobstore, "save")):
-        with pytest.raises(RuntimeError, match="自动调整文案后"):
+        with pytest.raises(RuntimeError, match="有限次自动调整后"):
             tts.run(job, tmp_path)
-    assert run.call_count == 2
+    assert run.call_count == tts.MAX_DURATION_REPAIRS + 1
 
 
 def test_footage_recovery_does_not_change_word_count_target(tmp_path):
@@ -106,8 +109,9 @@ def test_footage_recovery_does_not_change_word_count_target(tmp_path):
     with (mock.patch.object(tts, "_run", side_effect=[script.NarrationFootageError("video 0 too short"), None]),
           mock.patch.object(narration_script, "run") as rewrite, mock.patch.object(tts.jobstore, "save")):
         tts.run(job, tmp_path)
-    assert rewrite.call_args.kwargs["spoken_units_target"] is None
+    assert rewrite.call_args.kwargs["spoken_units_target"] == 6
     assert "video 0" in rewrite.call_args.kwargs["length_feedback"]
+    assert "Keep the accepted spoken text and ending unchanged" in rewrite.call_args.kwargs["length_feedback"]
 
 
 def test_transport_failure_is_not_retried_as_bad_length(tmp_path):

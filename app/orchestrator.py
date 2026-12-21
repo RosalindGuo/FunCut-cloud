@@ -1,12 +1,16 @@
-"""任务编排器:单 worker 线程按序执行流水线各阶段。
+"""任务编排器：多个任务可并行，每条任务按序执行各阶段。
 
 每个阶段独立记录状态;任一阶段失败即终止任务并落盘错误,
 中间产物保留在 work/ 目录便于排查与后续单步重试。
 """
 import logging
 import queue
+import re
+import sqlite3
 import threading
+import time
 import traceback
+from contextlib import nullcontext
 
 from . import credits, jobstore
 from .config import settings
@@ -19,7 +23,10 @@ from .stages import (audio_prep, beats, highlights, narration_script,
 logger = logging.getLogger("clipflow")
 
 _queue: "queue.Queue[str]" = queue.Queue()
+_queue_lock = threading.Lock()
+_submitted_jobs: set[str] = set()
 _started = False
+_render_slots = threading.BoundedSemaphore(2)
 
 _STAGE_FUNCS = {
     "probe": probe.run,
@@ -40,28 +47,39 @@ _STAGE_FUNCS = {
 
 def _asr_ready() -> bool:
     if settings.asr.provider == "zhuque":
-        return bool(
-            settings.zhuque.enabled
-            and settings.zhuque.base_url
-            and settings.zhuque.stream_id
-            and settings.zhuque.asr_task_code
-        )
+        from .stages import zhuque_client
+        return zhuque_client.configured(settings.zhuque.asr_task_code)
     if settings.asr.provider == "funasr_server":
         return bool(settings.asr.base_url)
     return bool(settings.dashscope_api_key)
 
 
 def submit(job_id: str) -> None:
-    _queue.put(job_id)
+    with _queue_lock:
+        if job_id not in _submitted_jobs:
+            _submitted_jobs.add(job_id)
+            _queue.put(job_id)
 
 
 def start_worker() -> None:
     global _started
-    if _started:
-        return
-    _started = True
-    threading.Thread(target=_worker_loop, name="clipflow-worker", daemon=True).start()
-    logger.info("任务 worker 已启动")
+    with _queue_lock:
+        if _started:
+            return
+        _started = True
+        for index in range(settings.job_workers):
+            threading.Thread(target=_worker_loop, name=f"clipflow-worker-{index + 1}", daemon=True).start()
+    logger.info("任务处理已启动，最大并发 %s", settings.job_workers)
+
+
+def restore_queued_jobs(jobs: list[dict]) -> None:
+    # Only restore admitted tasks. An interrupted upload can leave a partial
+    # job file before the reservation and owner are saved.
+    reserved_ids = set(credits.reserved_job_ids())
+    for job in reversed(jobs):
+        if (job["status"] == "queued" and job["id"] in reserved_ids
+                and job.get("billing", {}).get("status") == "reserved"):
+            submit(job["id"])
 
 
 def _worker_loop() -> None:
@@ -72,28 +90,92 @@ def _worker_loop() -> None:
         except Exception:
             logger.error("任务 %s 执行异常:\n%s", job_id, traceback.format_exc())
         finally:
+            with _queue_lock:
+                _submitted_jobs.discard(job_id)
             _queue.task_done()
 
 
-def _run_job(job_id: str) -> None:
-    job = jobstore.load(job_id)
-    if job is None:
-        logger.error("任务不存在: %s", job_id)
-        return
-    import time
-    job["status"] = "running"
-    job["started_at"] = job.get("started_at") or time.strftime("%Y-%m-%d %H:%M:%S")
+def _settle_finished_job(job: dict) -> None:
+    success = job["status"] == "done"
+    note = "任务完成，确认扣费" if success else "任务失败，积分自动退回"
+    if job["status"] == "cancelled":
+        note = "排队任务已取消，积分退回"
+    if not success and job.get("error") == jobstore.INTERRUPTED_MESSAGE:
+        note = "服务重启导致任务中断，积分自动退回"
+    for attempt in range(3):
+        try:
+            credits.settle_job(job["id"], success=success, note=note)
+            break
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if attempt == 2 or code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    job["billing"] = {**job.get("billing", {}), "status": "charged" if success else "refunded"}
     jobstore.save(job)
+
+
+def reconcile_finished_job_charges(jobs: list[dict]) -> None:
+    pending = set(credits.reserved_job_ids())
+    pending.update(job["id"] for job in jobs if job["status"] == "cancelled"
+                   and job.get("billing", {}).get("status") == "reserved")
+    for job_id in pending:
+        try:
+            job = jobstore.load(job_id)
+            if job is None:
+                credits.settle_job(job_id, success=False, note="任务提交中断，积分自动退回")
+                continue
+            # A submission may have reserved credits just before the service stopped,
+            # leaving the initial queued file without a completed admission record.
+            if job["status"] == "queued" and job.get("billing", {}).get("status") != "reserved":
+                message = "任务提交中断，积分自动退回，请重新提交"
+                job["error"] = job["user_error"] = message
+                jobstore.finish_job(job, "failed")
+            if job["status"] in jobstore.TERMINAL_STATUSES:
+                _settle_finished_job(job)
+        except (OSError, ValueError, KeyError, sqlite3.Error):
+            logger.exception("任务 %s 的积分结算恢复失败", job_id)
+
+
+def cancel_queued_job(job_id: str) -> dict | None:
+    with _queue_lock:
+        job = jobstore.load(job_id)
+        if job and job["status"] == "queued":
+            for stage in job.get("stages", {}).values():
+                stage.update(status="skipped", message="任务已取消", progress=0)
+            jobstore.finish_job(job, "cancelled")
+    if job and job["status"] == "cancelled" and job.get("billing", {}).get("status") != "refunded":
+        _settle_finished_job(job)
+    return job
+
+
+def _run_job(job_id: str) -> None:
+    # The worker and cancellation endpoint must agree on who claims a queued job.
+    with _queue_lock:
+        job = jobstore.load(job_id)
+        if job is None:
+            logger.error("任务不存在: %s", job_id)
+            return
+        if job["status"] != "queued":
+            return
+        job["status"] = "running"
+        job["started_at"] = job.get("started_at") or time.strftime("%Y-%m-%d %H:%M:%S")
+        jobstore.save(job)
     jdir = jobstore.job_dir(job_id)
 
     mode = job["options"].get("mode", "beat")
     for stage_name in jobstore.STAGE_ORDER:
         func = _STAGE_FUNCS[stage_name]
-        if stage_name in job.get("reused_stages", []):
-            jobstore.set_stage(job, stage_name, "done", "已复用原任务的成功结果")
+        # New concat jobs always use the optional manual trim, including retries
+        # carrying old tail-analysis/script cache entries.
+        if stage_name == "tail_analysis":
+            note = "自动片尾检测已停用，按手动裁剪设置处理" if mode == "concat" else "仅剧集智能拼接模式使用"
+            jobstore.set_stage(job, stage_name, "skipped", note)
             continue
-        if stage_name == "tail_analysis" and mode != "concat":
-            jobstore.set_stage(job, stage_name, "skipped", "仅剧集智能拼接模式使用")
+        if stage_name in job.get("reused_stages", []) and not (
+            mode == "concat" and stage_name in {"probe", "script", "render"}
+        ):
+            jobstore.set_stage(job, stage_name, "done", "已复用原任务的成功结果")
             continue
         if mode == "concat" and stage_name in (
             "audio_prep", "highlights", "beats", "subtitles",
@@ -135,10 +217,13 @@ def _run_job(job_id: str) -> None:
             if source_audio_mode(job["options"]) != "vocals":
                 jobstore.set_stage(job, stage_name, "skipped", "未启用")
                 continue
-        jobstore.set_stage(job, stage_name, "running")
-        logger.info("[%s] 阶段开始: %s", job_id, stage_name)
+        stage_capacity = _render_slots if stage_name == "render" else nullcontext()
+        if stage_name == "render":
+            jobstore.set_stage(job, stage_name, "pending", "等待视频合成资源")
         try:
-            with call_records.stage_context(job_id, stage_name, jdir):
+            with stage_capacity, call_records.stage_context(job_id, stage_name, jdir):
+                jobstore.set_stage(job, stage_name, "running")
+                logger.info("[%s] 阶段开始: %s", job_id, stage_name)
                 func(job, jdir)
         except Exception as exc:
             msg = str(exc)
@@ -147,21 +232,21 @@ def _run_job(job_id: str) -> None:
             job["status"] = "failed"
             job["error"] = f"{jobstore.STAGE_LABELS[stage_name]}失败: {msg[:500]}"
             job["user_error"] = _friendly_error(stage_name, msg)
-            job["billing"] = {**job.get("billing", {}), "status": "refunded"}
             jobstore.finish_job(job, "failed")
-            credits.settle_job(job_id, success=False, note="任务失败，积分自动退回")
+            _settle_finished_job(job)
             return
         jobstore.set_stage(job, stage_name, "done")
         logger.info("[%s] 阶段完成: %s", job_id, stage_name)
 
-    job["billing"] = {**job.get("billing", {}), "status": "charged"}
     jobstore.finish_job(job, "done")
-    credits.settle_job(job_id, success=True, note="任务完成，确认扣费")
+    _settle_finished_job(job)
     logger.info("[%s] 任务完成", job_id)
 
 
 def _friendly_error(stage_name: str, message: str) -> str:
     text = message.lower()
+    if "此code不属于您的业务系统" in message or "找不到对应的资源配置" in message:
+        return "朱雀任务的业务系统、任务编号或资源绑定未匹配，调用未完成。请联系管理员核对配置，积分已退回。"
     if "prohibited_content" in text:
         return "审核模型因内容限制拒绝处理送审画面，未生成审核结论。请联系管理员复核或调整素材后重试。"
     if "narration is too short" in text or "narration is too long" in text:
@@ -171,7 +256,15 @@ def _friendly_error(stage_name: str, message: str) -> str:
     if "解说安全画面不足" in message:
         return "移除风险画面后，可用画面无法覆盖解说配音。系统已尝试重新选段，请增加相关剧情素材或缩短时长后重试，积分已退回。"
     if "解说配音时长未达标" in message or "解说音画时长不一致" in message:
-        return "解说配音与目标时长未能匹配，请缩短目标时长或更换素材后重试，积分已退回。"
+        if timing := re.match(r"解说配音时长未达标：(实测\d+\.\d{2}秒，目标\d+\.\d{2}秒，语速\d+\.\d{2}倍)；", message):
+            return f"自动调整后解说时长仍未达标（{timing[1]}）。请调整解说语速或目标时长后重试，积分已退回。"
+        return "解说配音与目标时长未能匹配，请调整解说语速或目标时长后重试，积分已退回。"
+    if stage_name == "script" and "卡点对白保护缺少有效字幕" in message:
+        return "完整对白剪辑需要有效的字幕时间轴。请重新识别字幕后再生成，冻结积分已退回。"
+    if stage_name == "script" and any(marker in message for marker in (
+        "完整对白无法", "没有可用于完整对白", "卡点完整对白选段达到处理上限",
+    )):
+        return "未找到能填满目标时长的完整对白片段。请调整时长或增加素材，冻结积分已退回。"
     if "不重复镜头不足" in message or "卡点安全镜头时长不足" in message or "没有可用的高光片段" in message:
         return "可用且不重复的镜头不足以填满目标时长，请增加不同画面的素材或缩短时长后重试，积分已退回。"
     if "安全删减后没有可用于拼接" in message:

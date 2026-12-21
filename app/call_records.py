@@ -22,6 +22,14 @@ FIELDS = frozenset({
     'characters', 'character_count', 'billable_seconds', 'billable_duration',
     'system', 'system_character', 'system_id',
 })
+_PRIVATE_BRANCHES = frozenset({
+    'headers', 'header', 'credentials', 'credential', 'authorization',
+    'authentication', 'api_key', 'x_api_key', 'model_api_key', 'tool_api_key',
+    'apikey', 'modelapikey', 'toolapikey', 'accesskey', 'accesskeyid', 'accesskeysecret',
+    'access_key', 'access_key_id', 'access_key_secret', 'secret', 'password',
+    'token', 'access_token', 'refresh_token', 'stream_id', 'x_stream_id',
+    'auth_id', 'authid', 'operator_id', 'operatorid',
+})
 
 
 @contextmanager
@@ -38,6 +46,8 @@ def _metadata(value, path=''):
     out = {}
     if isinstance(value, dict):
         for key, child in value.items():
+            if str(key).lower().replace('-', '_') in _PRIVATE_BRANCHES:
+                continue
             location = f'{path}.{key}' if path else key
             if key in FIELDS and isinstance(child, (str, int, float, bool)):
                 out[location] = child
@@ -68,6 +78,23 @@ def post(session, url, **kwargs):
     payload = kwargs.get('json') or {}
     endpoint = urlsplit(url).path
     headers = {str(k).lower(): v for k, v in (kwargs.get('headers') or {}).items()}
+    api_key = headers.get('x-api-key')
+    has_api_key = isinstance(api_key, str) and bool(api_key.strip())
+    auth_id = headers.get('auth-id')
+    has_auth_id = isinstance(auth_id, str) and bool(auth_id.strip())
+    legacy_auth = 'x-stream-id' in headers
+    secrets = [value.strip() for key, value in headers.items()
+               if key in {'x-api-key', 'x-stream-id', 'auth-id', 'authorization'}
+               and isinstance(value, str) and value.strip()
+               # -1 is the shared auth-id sentinel, not a private account ID.
+               # Treating it as a substring would erase PGG-1... task IDs and
+               # string business status -1. Named auth/header branches stay private.
+               and not (key == 'auth-id' and value.strip() == '-1')]
+
+    def trace(name):
+        value = payload.get(name)
+        return value if isinstance(value, str) and not any(secret in value for secret in secrets) else None
+
     is_poll = endpoint.endswith('/queryTask')
     if not is_poll:
         payload.setdefault('client_request_id', 'funcut-' + uuid.uuid4().hex)
@@ -79,13 +106,16 @@ def post(session, url, **kwargs):
     attempt_id = uuid.uuid4().hex
     base = {'attempt_id': attempt_id, 'endpoint': endpoint,
             'kind': 'poll' if is_poll else 'submit',
-            'client_request_id': payload.get('client_request_id'),
-            'queried_task_id': payload.get('task_no'),
-            'task_code': payload.get('code'), 'system': payload.get('system'),
+            'client_request_id': trace('client_request_id'),
+            'queried_task_id': trace('task_no'),
+            'task_code': trace('code'), 'system': trace('system'),
             'gateway_host': urlsplit(url).hostname,
-            'gateway_system_id': headers.get('x-system-id'),
-            'gateway_identity_complete': all(bool(str(headers.get(k) or '').strip())
-                for k in ('x-system-id', 'x-stream-id', 'auth-id'))}
+            'gateway_system_id': 'zhangshi' if headers.get('x-system-id') == 'zhangshi' else None,
+            'gateway_auth_scheme': 'x-api-key' if has_api_key else 'missing',
+            'gateway_auth_id_present': has_auth_id,
+            'gateway_legacy_auth_present': legacy_auth,
+            'gateway_identity_complete': (headers.get('x-system-id') == 'zhangshi'
+                                          and has_api_key and has_auth_id and not legacy_auth)}
     _append({**base, 'event': 'request'})
     try:
         response = session.post(url, **kwargs)
@@ -99,6 +129,13 @@ def post(session, url, **kwargs):
     except (ValueError, TypeError):
         body = None
     fields = _metadata(body)
+    # Even an unexpected gateway echo under an allowed billing/trace field must
+    # not persist the request's credential. Never persist entire headers/bodies.
+    fields = {key: value for key, value in fields.items()
+              if not any(secret in key or (isinstance(value, str) and secret in value)
+                         or (isinstance(value, (int, float)) and not isinstance(value, bool)
+                             and str(value) == secret)
+                         for secret in secrets)}
     ids = sorted({v for k, v in fields.items()
                   if k.rsplit('.', 1)[-1] in {'task_id', 'task_no'} and isinstance(v, str)})
     _append({**base, 'event': 'response', 'http_status': response.status_code,

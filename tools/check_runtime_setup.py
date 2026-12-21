@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from app import bgm_library
 from app.config import settings
 from app.ffmpeg_util import ffmpeg_exe, ffprobe_exe
+from app.stages import tts, zhuque_client
 
 
 def executable_works(executable: str) -> bool:
@@ -43,17 +44,24 @@ def main() -> int:
         importlib.util.find_spec(name) is not None
         for name in ("fastapi", "uvicorn", "requests", "oss2", "librosa", "soundfile")
     )
-    asr_ok = bool(settings.dashscope_api_key) or (
-        settings.asr.provider == "funasr_server" and bool(settings.asr.base_url)
-    )
-    zhuque_base_ok = bool(
-        settings.zhuque.enabled and settings.zhuque.base_url and settings.zhuque.stream_id
-    )
-    highlight_llm_ok = bool(zhuque_base_ok and settings.zhuque.highlight_task_code) or bool(settings.llm.api_key)
-    narration_llm_ok = bool(zhuque_base_ok and settings.zhuque.narration_task_code) or bool(settings.llm.api_key)
+    if settings.asr.provider == "zhuque":
+        asr_ok = zhuque_client.configured(settings.zhuque.asr_task_code)
+    elif settings.asr.provider == "funasr_server":
+        asr_ok = bool(settings.asr.base_url)
+    else:
+        asr_ok = bool(settings.dashscope_api_key)
+    zhuque_model_ok = zhuque_client.configured_tool()
+    highlight_ready = zhuque_client.configured(settings.zhuque.highlight_task_code)
+    narration_ready = zhuque_client.configured(settings.zhuque.narration_task_code)
+    highlight_llm_ok = highlight_ready or bool(settings.llm.api_key)
+    narration_llm_ok = narration_ready or bool(settings.llm.api_key)
     if settings.tts.provider.lower() == "zhuque":
-        tts_ok = bool(zhuque_base_ok and settings.zhuque.tts_task_code)
-        tts_detail = "Zhuque"
+        try:
+            task_code, _ = tts.zhuque_tts_route("en-US")
+            tts_ok = zhuque_client.configured(task_code)
+        except RuntimeError:
+            tts_ok = False
+        tts_detail = "Zhuque MODEL / TOOL x-api-key"
     else:
         tts_ok = bool(settings.dashscope_api_key or settings.llm.api_key or settings.tts.api_key)
         tts_detail = settings.tts.provider
@@ -63,13 +71,9 @@ def main() -> int:
         and settings.aliyun_ims.oss_bucket
         and settings.aliyun_ims.region
     )
-    if settings.zhuque.audio_process_enabled:
-        separation_ok = zhuque_base_ok and oss_ok
-        separation_detail = "Zhuque processAudio + OSS"
-    else:
-        separation_ok = oss_ok
-        separation_detail = "Aliyun IMS/ICE + OSS"
-    safety_ok = bool(zhuque_base_ok and settings.zhuque.safety_task_code and oss_ok)
+    separation_ok = bool(settings.zhuque.audio_process_enabled and zhuque_client.configured_tool() and oss_ok)
+    separation_detail = "Zhuque processAudio TOOL x-api-key + OSS"
+    safety_ok = bool(zhuque_client.configured(settings.zhuque.safety_task_code) and oss_ok)
     tracks = bgm_library.list_tracks().get("tracks") or []
     available_tracks = sum(1 for track in tracks if track.get("available"))
 
@@ -82,9 +86,10 @@ def main() -> int:
     ]
     print("\n=== Model services ===")
     services = [
+        row("Zhuque gateway credentials", zhuque_model_ok, "MODEL / TOOL x-api-key; x-system-id=zhangshi"),
         row("Subtitle recognition / ASR", asr_ok, settings.asr.provider),
-        row("Highlight LLM", highlight_llm_ok, "Zhuque" if zhuque_base_ok else "fallback"),
-        row("Narration LLM", narration_llm_ok, "Zhuque" if zhuque_base_ok else "fallback"),
+        row("Highlight LLM", highlight_llm_ok, "Zhuque" if highlight_ready else "fallback"),
+        row("Narration LLM", narration_llm_ok, "Zhuque" if narration_ready else "fallback"),
         row("Narration TTS", tts_ok, tts_detail),
         row("Vocal separation", separation_ok, separation_detail),
         row("Sensitive-content audit", safety_ok, "Zhuque multimodal + OSS"),
@@ -94,6 +99,7 @@ def main() -> int:
         row("Beat montage", ffmpeg_ok and ffprobe_ok and python_ok),
         row("Highlight plot edit", ffmpeg_ok and ffprobe_ok and asr_ok and highlight_llm_ok),
         row("Short-drama narration", ffmpeg_ok and ffprobe_ok and asr_ok and narration_llm_ok and tts_ok),
+        row("Episode concatenation", ffmpeg_ok and ffprobe_ok and python_ok),
     ]
 
     ready = all(core + services + modes)

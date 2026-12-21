@@ -87,10 +87,15 @@ def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict],
         if remaining <= 0:
             raise RuntimeError("审核抽帧数量超出限制，未覆盖全部素材")
         expected_frames = max(1, math.ceil(duration / sample_interval))
-        expected_sheets = min(remaining, math.ceil(expected_frames / CONTACT_SHEET_FRAMES))
+        expected_sheets = math.ceil(expected_frames / CONTACT_SHEET_FRAMES)
+        if expected_sheets > remaining:
+            raise RuntimeError("审核抽帧数量超出限制，未覆盖全部素材")
         pattern = out_dir / f"video_{video_index}_sheet_%03d.jpg"
+        # Retried stages must verify sheets from this extraction, not an earlier attempt.
+        for stale_sheet in out_dir.glob(f"video_{video_index}_sheet_*.jpg"):
+            stale_sheet.unlink()
         vf = (
-            f"fps=1/{sample_interval},"
+            f"fps=1/{sample_interval}:start_time=0:eof_action=pass,"
             "scale=320:180:force_original_aspect_ratio=decrease,"
             "pad=320:180:(ow-iw)/2:(oh-ih)/2:black,"
             f"tile=4x1:nb_frames={CONTACT_SHEET_FRAMES}:padding=4:margin=4"
@@ -100,7 +105,12 @@ def _make_contact_sheets(job: dict, jdir: Path) -> tuple[list[Path], list[dict],
             "-frames:v", str(expected_sheets), "-fps_mode", "vfr",
             "-q:v", "4", str(pattern),
         ], desc=f"生成发布安全审核联系表 {video_index + 1}")
-        created = sorted(out_dir.glob(f"video_{video_index}_sheet_*.jpg"))[:expected_sheets]
+        created = sorted(out_dir.glob(f"video_{video_index}_sheet_*.jpg"))
+        if len(created) != expected_sheets:
+            raise RuntimeError(
+                f"发布安全审核未覆盖全部素材：第 {video_index + 1} 个素材需要 "
+                f"{expected_sheets} 张联系表，实际生成 {len(created)} 张"
+            )
         for sheet_index, sheet in enumerate(created):
             start_sample = sheet_index * CONTACT_SHEET_FRAMES
             timestamps = [
@@ -168,22 +178,23 @@ def run(job: dict, jdir: Path) -> None:
     if not zhuque_client.configured(task_code):
         raise RuntimeError("发布安全审核尚未配置朱雀多模态审核任务，请联系管理员")
     sheets, manifest, sample_interval = _make_contact_sheets(job, jdir)
-    with temp_media.published_urls(
-        sheets, f"safety/{job['id']}", settings.zhuque.timeout + 600
-    ) as urls:
-        combined = {"summary": "", "items": []}
-        request_count = 0
-        for batch_start in range(0, len(urls), MAX_IMAGES_PER_REQUEST):
-            batch_urls = urls[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
-            batch_manifest = [dict(item, image=index) for index, item in enumerate(
-                manifest[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
-            )]
-            prompt = AUDIT_PROMPT.format(
-                platform=job["options"].get("safety_platform", "youtube"),
-                standard=job["options"].get("safety_standard", "community"),
-                interval=sample_interval,
-                manifest=json.dumps(batch_manifest, ensure_ascii=False),
-            )
+    combined = {"summary": "", "items": []}
+    request_count = 0
+    for batch_start in range(0, len(sheets), MAX_IMAGES_PER_REQUEST):
+        batch_sheets = sheets[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
+        batch_manifest = [dict(item, image=index) for index, item in enumerate(
+            manifest[batch_start:batch_start + MAX_IMAGES_PER_REQUEST]
+        )]
+        prompt = AUDIT_PROMPT.format(
+            platform=job["options"].get("safety_platform", "youtube"),
+            standard=job["options"].get("safety_standard", "community"),
+            interval=sample_interval,
+            manifest=json.dumps(batch_manifest, ensure_ascii=False),
+        )
+        # Give each sequential request a fresh signed URL lifetime.
+        with temp_media.published_urls(
+            batch_sheets, f"safety/{job['id']}", settings.zhuque.timeout + 600
+        ) as batch_urls:
             result = zhuque_client.call_text_task(
                 task_code,
                 {
@@ -194,14 +205,14 @@ def run(job: dict, jdir: Path) -> None:
                 prompt=prompt,
                 images=batch_urls,
             )
-            request_count += 1
-            if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-                raise RuntimeError("发布安全审核返回无效结果，未完成审核")
-            if result.get("summary"):
-                combined["summary"] = "；".join(filter(None, [combined["summary"], str(result["summary"])]))
-            combined["items"].extend(result.get("items") or [])
-        audit = _normalize(combined, job)
-        audit["sample_interval_seconds"] = sample_interval
+        request_count += 1
+        if not isinstance(result, dict) or not isinstance(result.get("items"), list):
+            raise RuntimeError("发布安全审核返回无效结果，未完成审核")
+        if result.get("summary"):
+            combined["summary"] = "；".join(filter(None, [combined["summary"], str(result["summary"])]))
+        combined["items"].extend(result.get("items") or [])
+    audit = _normalize(combined, job)
+    audit["sample_interval_seconds"] = sample_interval
     out = jdir / "work" / "safety_audit.json"
     out.write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8")
     job["artifacts"]["safety_audit"] = "work/safety_audit.json"
